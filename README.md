@@ -29,14 +29,14 @@ Başka bir dilde mi yazmanız gerekiyor? **Sağ Option (`⌥`)** ile Türkçe ko
 
 ## ✨ Ekranınızda Nasıl Görünür?
 
-VoiceType arka planda sessizce menü çubuğunda bekler; yalnızca konuştuğunuz anda **Metal GPU hızlandırmalı 60 Hz fosfor nokta matrisi (`Hex Dot Scope`)** ile canlanır:
+VoiceType arka planda sessizce menü çubuğunda bekler; yalnızca konuştuğunuz anda **Metal GPU hızlandırmalı 60 Hz fosfor nokta matrisi (`Dot Scope`)** ile canlanır:
 
-| Dynamic Island — MacBook Çentiği | Kapsül & Hex Dot Scope — Ekranın Altı |
+| Dynamic Island — MacBook Çentiği | Kapsül & Dot Scope — Ekranın Altı |
 |:---:|:---:|
 | <img src="docs/images/notch-view.png" alt="Notch View dikte göstergesi" width="360"> | <img src="docs/images/kapsul-view.png" alt="Kapsül dikte göstergesi" width="360"> |
-| Üst sekmeleri kapatmayan iki aşamalı çentik adası ve canlı metin/çeviri akışı | Tüm ekranlarda çalışan kompakt kapsül veya yazısız **Hex Minimal** görünümü |
+| Üst sekmeleri kapatmayan iki aşamalı çentik adası ve canlı metin/çeviri akışı | Tüm ekranlarda çalışan kompakt kapsül veya yazısız **Minimal** görünümü |
 
-> **Ayarlar → Gelişmiş → Gösterge Stili** altından **Kapsül**, **Dynamic Island** veya **Hex Minimal** modunu ve **Akış / Nabız / Tarama** efektini anında önizleyerek seçebilirsiniz.
+> **Ayarlar → Gelişmiş → Gösterge Stili** altından **Kapsül**, **Dynamic Island** veya **Minimal** modunu ve **Akış / Nabız / Tarama** efektini anında önizleyerek seçebilirsiniz.
 
 ---
 
@@ -175,6 +175,6 @@ swift test
 
 Canlı API ve mikrofon testleri varsayılan olarak kapalıdır; etkinleştirme değişkenleri [teknik kılavuzda](docs/VOICE_TYPING.md) açıklanmıştır.
 
-## 📄 Lisans ve Teşekkür
+## 📄 Lisans
 
-VoiceType için MIT lisansı belirtilmiştir; depoda henüz ayrı bir lisans dosyası yoktur. Harfiyen ve Seda-v0.2 modellerinin kendi lisans koşulları geçerlidir. Bazı arayüz ve etkileşim yaklaşımlarında [AlwaysWhisper](https://github.com/kzkhykw/AlwaysWhisper) ve [Hex](https://github.com/kitlangton/Hex) projelerinden ilham alınmıştır.
+VoiceType için MIT lisansı belirtilmiştir; depoda henüz ayrı bir lisans dosyası yoktur. Harfiyen ve Seda-v0.2 modellerinin kendi lisans koşulları geçerlidir.

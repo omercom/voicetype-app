@@ -4,7 +4,7 @@ import XCTest
 /// Çentik tipografi kurallarını kilitler.
 ///
 /// Kullanıcı gereksinimleri:
-///   • Taban yazı 24pt (referans 28'den 2 kademe küçük) ve bu VARSAYILAN.
+///   • Taban yazı 20pt (kompakt ve okunaklı varsayılan).
 ///   • Ada genişliği SABİT — metin uzadıkça ada genişlemez.
 ///   • Uzun metin ALT SATIRLARA SARAR.
 ///   • Yazı adaptif küçülür ama ALT SINIRIN altına inmez.
@@ -20,7 +20,7 @@ final class NotchTypographyTests: XCTestCase {
     // MARK: - Taban boyut ve sınırlar
 
     func testBaseFontIsTwentyPoints() {
-        // Yolculuk: referans 28 → 24 → 20 (kullanıcı geri bildirimi).
+        // Taban yazı boyutu 20pt.
         XCTAssertEqual(NotchTypography.baseFontSize, 20.0)
     }
 

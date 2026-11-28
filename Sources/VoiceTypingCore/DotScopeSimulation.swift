@@ -157,7 +157,7 @@ public struct DotScopePose: Equatable, Sendable {
     public var palette: DotScopePalette
 }
 
-/// 240 Hz sabit adımlı Hex Dot Scope simülasyonu ve geliştirilmiş fosfor/hale efektleri.
+/// 240 Hz sabit adımlı Dot Scope simülasyonu ve geliştirilmiş fosfor/hale efektleri.
 public final class DotScopeSimulation {
     public static let fixedStep: Float = 1.0 / 240.0
     private static let historyLength = 512
@@ -562,7 +562,7 @@ public final class DotScopeSimulation {
         )
     }
 
-    /// Hex HUD Lab sentetik konuşma seviyesi (Önizleme için).
+    /// HUD önizlemesi için sentetik konuşma seviyesi.
     public static func demoLoudness(at time: Float) -> Float {
         let phraseDur: Float = 2.4
         let spokenDur: Float = 1.7

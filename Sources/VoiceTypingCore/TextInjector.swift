@@ -352,7 +352,7 @@ public class TextInjector {
     private static func postKeyboardEvent(_ event: CGEvent, targetPID: pid_t?) {
         // Hedef uygulama, pencere ve alan doğrulandıktan sonra gerçek HID/Session
         // tap'i üzerinden göndermek, Chromium/Electron/Terminal uygulamalarının
-        // `postToPid` olaylarını yoksaymasını önler (Hex `CGEventPost` deseni).
+        // `postToPid` olaylarını yoksaymasını önler (sistem HID `CGEventPost` akışı).
         let tap: CGEventTapLocation = AXIsProcessTrusted() ? .cghidEventTap : .cgSessionEventTap
         event.post(tap: tap)
     }

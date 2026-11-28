@@ -1645,7 +1645,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             // Başarı sesi çalınmaz: tuş bırakılınca "mikrofon kapandı" sesi zaten
             // çalıyor; hızlanan akışta ikisi art arda "çift ses" gibi duyuluyordu.
             HapticManager.shared.playSuccess()
-            // Compact/Hex Minimal modunda tamamlanma dalgası göster; Pill/Notch doğrudan kapanır.
+            // Compact/Minimal modunda tamamlanma dalgası göster; Pill/Notch doğrudan kapanır.
             if HUDPlacement.resolve(ConfigManager.shared.config.hud_style) == .compact {
                 RecordingHUD.shared.showSuccess(text: "Yapıştırıldı", autoDismissDelay: 0.32)
             } else {

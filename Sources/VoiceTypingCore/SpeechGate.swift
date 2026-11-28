@@ -16,8 +16,8 @@ public enum SpeechGateState: Equatable {
 ///
 /// Tek eşikli bir kapının sorunu: konuşma seviyesi eşiğin etrafında salınırken
 /// durum hızla açılıp kapanır ve cümleler hece sınırlarında parçalanır. Çözüm
-/// AlwaysWhisper'dan uyarlanan hysteresis: konuşmayı **başlatan** eşik yüksek,
-/// konuşmayı **sürdüren** eşik onun yarısı (`STAY_GATE_RATIO = 0.5`).
+/// Çift eşikli (hysteresis) konuşma kapısı: konuşmayı **başlatan** eşik yüksek,
+/// konuşmayı **sürdüren** eşik onun yarısıdır (`stayRatio = 0.5`).
 ///
 /// Giriş eşiği ayrıca adaptif gürültü tabanına bağlanır
 /// (`max(noiseFloor * 4, gateFloor)`): sessiz bir odada fısıltı bile konuşma
@@ -28,9 +28,8 @@ public enum SpeechGateState: Equatable {
 /// edilebilir (RecordingHUD/MicrophoneFeedbackTracker ile aynı yaklaşım).
 public struct SpeechGate {
 
-    /// Giriş eşiğinin mutlak tabanı (dBFS). AlwaysWhisper `GATE_DEFAULT`
-    /// ~-44 dBFS kullanır; burada uyarı eşiklerimizle (lowLevel -52 dB)
-    /// çakışmaması için biraz daha aşağıda tutulur.
+    /// Giriş eşiğinin mutlak tabanı (dBFS).
+    /// Uyarı eşikleriyle (lowLevel -52 dB) çakışmaması için -60 dBFS tutulur.
     public static let defaultGateFloorDB: Float = -60.0
 
     /// Sürdürme eşiği oranı: konuşma başladıktan sonra eşik bu orana iner.
@@ -40,11 +39,9 @@ public struct SpeechGate {
     public static let defaultMinSpeechSeconds: TimeInterval = 0.12
 
     /// Konuşma bittikten sonra segmenti kapatmadan önce beklenecek sessizlik.
-    /// AlwaysWhisper `SILENCE_SEC_DEFAULT`.
     public static let defaultSilenceHoldSeconds: TimeInterval = 0.4
 
     /// Kesintisiz konuşmada segmentin zorla kapatılacağı en uzun süre.
-    /// AlwaysWhisper `MAX_SEC_DEFAULT`.
     public static let defaultMaxSegmentSeconds: TimeInterval = 8.0
 
     /// Kayıt başında ortam gürültüsünü öğrenmek için ayrılan süre.
@@ -173,7 +170,7 @@ public struct SpeechGate {
         case .speech, .holding:
             let elapsed = speechStartedAt.map { now - $0 } ?? 0
 
-            // Kesintisiz konuşmada segmenti zorla kapat (AlwaysWhisper max_sec).
+            // Kesintisiz konuşmada segmenti zorla kapat (maxSegmentSeconds).
             // Bu kontrol ÖNCE yapılmalı: aksi halde hiç susmayan bir konuşmacı
             // sürdürme eşiğinin üstünde kaldığı sürece tavan hiç tetiklenmez
             // ve tek segment sonsuza kadar büyür.

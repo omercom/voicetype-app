@@ -1,7 +1,7 @@
 import XCTest
 @testable import VoiceTypingCore
 
-/// SpeechGate: AlwaysWhisper'dan uyarlanan çift eşikli (hysteresis) VAD.
+/// SpeechGate: çift eşikli (hysteresis) konuşma kapısı (VAD).
 /// Tüm testler `now` değerini enjekte eder; gerçek zaman/mikrofon gerekmez.
 final class SpeechGateTests: XCTestCase {
 

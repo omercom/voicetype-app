@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import simd
 
-/// Çentik adasındaki canlı ses dalgası — Hex Dot Scope phosphor nokta matrisi.
+/// Çentik adasındaki canlı ses dalgası — Dot Scope phosphor nokta matrisi.
 ///
 /// İki fazlı örgülü osiloskop izi mikrofon seviyesini 240 Hz simülasyonla izler;
 /// sessizlikte orta hatta zarif bir fosfor çizgisi gösterir, konuşmada sıcak
@@ -119,7 +119,7 @@ final class NotchWaveView: NSView {
                 let cy = bounds.midY - (CGFloat(j) - offsetY) * pitch
                 guard bounds.insetBy(dx: 0.5, dy: 0.5).contains(CGPoint(x: cx, y: cy)) else { continue }
 
-                // Çentik içinde saf siyah zemin üzerinde keskin Hex fosfor noktaları:
+                // Çentik içinde saf siyah zemin üzerinde keskin fosfor noktaları:
                 // sessiz durumda zarif inci çizgisi; konuşmada sıcak altın/mavi iz.
                 let isCenter = (j == centerRow)
                 let floorAlpha: Float = isCenter ? 0.58 : 0.04

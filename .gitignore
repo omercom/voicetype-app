@@ -15,9 +15,8 @@ venv/
 # Private release measurements (may contain user transcripts)
 release_measurements/
 
-# Local experiments and third-party reference source
+# Local experiments
 /experiments/
-/reference/
 
 # Temp audio
 test_*.mp3

@@ -2,7 +2,7 @@ import XCTest
 import CoreGraphics
 @testable import VoiceTypingCore
 
-/// NotchAnchor / NotchLayout: AlwaysWhisper'ın çentik ölçüm mantığının
+/// NotchAnchor / NotchLayout: çentik ölçüm mantığının
 /// AppKit'ten bağımsız, saf uyarlaması. Gerçek çentikli donanım gerekmez.
 final class NotchGeometryTests: XCTestCase {
 

@@ -146,7 +146,7 @@ enum DotScopeMetalPipeline {
             composite(result, u.shadow.rgb, u.shadow.a * (0.5 - 0.5 * tanh(shadowDist / 5.5)));
             composite(result, u.plate.rgb, u.plate.a * shape);
 
-            // Çift aşamalı cam kenar ışığı (Hex rim + hareketli speküler parıltı)
+            // Çift aşamalı cam kenar ışığı (rim + hareketli speküler parıltı)
             float rimMask = coverage(abs(dist) - 0.35, aa);
             float angle = atan2(point.y, point.x);
             float glint = 0.5 + 0.5 * cos(angle - u.rimShimmerPhase);
@@ -256,7 +256,7 @@ enum DotScopeMetalPipeline {
     }
 }
 
-/// Metal GPU + CoreGraphics yedekli Hex Dot Scope görünümü.
+/// Metal GPU + CoreGraphics yedekli Dot Scope görünümü.
 public final class DotScopeView: NSView {
     public let simulation: DotScopeSimulation
     public private(set) var stage: DotScopeStage = .recording

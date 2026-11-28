@@ -1583,7 +1583,7 @@ final class VoiceTypingTests: XCTestCase {
         injector.setClipboard(original)
     }
 
-    // MARK: - Handy İlhamı: Düşünme Modeli Temizleyici ve Bulanık Sözlük Testleri
+    // MARK: - Düşünme Modeli Temizleyici ve Bulanık Sözlük Testleri
 
     func testStripThinkingAndInvisibleChars() {
         // 1. Standart <think> bloğu temizliği

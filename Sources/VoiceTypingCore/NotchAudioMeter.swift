@@ -3,34 +3,32 @@ import CoreGraphics
 
 /// Çentik (Dynamic Island) ekolayzırının saf matematiği.
 ///
-/// AlwaysWhisper referansındaki `AudioLevelMeter` ve `_audio_bar_rects`
-/// davranışının birebir Swift karşılığıdır. AppKit'ten bağımsızdır; bu
-/// sayede ses seviyesi → çubuk geometrisi dönüşümü birim testleriyle
-/// kilitlenebilir ve referans ölçüleri sessizce kaymaz.
+/// Ses seviyesini simetrik çubuk yüksekliklerine ve zaman-tabanlı
+/// yumuşatmaya dönüştürür. AppKit'ten bağımsızdır; bu sayede ses seviyesi
+/// → çubuk geometrisi dönüşümü birim testleriyle kilitlenebilir.
 public enum NotchAudioMeter {
 
-    /// Göstergenin kapsayıcı boyutu (pt). Referans `_make_audio_meter_view`.
+    /// Göstergenin kapsayıcı boyutu (pt).
     public static let meterSize: CGFloat = 20.0
 
     /// Çubuk ağırlıkları: ortada en uzun, kenarlara doğru simetrik kısalır.
-    /// Referans: `(.45, .75, 1.0, .75, .45)`.
     public static let barWeights: [CGFloat] = [0.45, 0.75, 1.0, 0.75, 0.45]
 
-    /// Sessizlikte bile görünen taban çubuk yüksekliği. Referans: `2`.
+    /// Sessizlikte bile görünen taban çubuk yüksekliği.
     public static let minimumBarHeight: CGFloat = 2.0
 
-    /// Bu seviyenin üstünde gösterge "aktif" sayılır (yeşil). Referans `.02`.
+    /// Bu seviyenin üstünde gösterge "aktif" sayılır (yeşil).
     public static let activeThreshold: CGFloat = 0.02
 
-    /// Seviye yumuşatma zaman sabitleri (saniye). Referans `AudioLevelMeter`:
-    /// yükselirken hızlı (`.035`), düşerken yumuşak (`.18`).
+    /// Seviye yumuşatma zaman sabitleri (saniye):
+    /// yükselirken hızlı (`0.035`), düşerken yumuşak (`0.18`).
     public static let attackTau: Double = 0.035
     public static let releaseTau: Double = 0.18
 
-    /// Bu seviyenin altı sıfıra oturtulur (referans `.005`).
+    /// Bu seviyenin altı sıfıra oturtulur (`0.005`).
     public static let zeroSnapThreshold: CGFloat = 0.005
 
-    /// Çubuk genişliği: kutu genişliğinin onda biri. Referans `width / 10`.
+    /// Çubuk genişliği: kutu genişliğinin onda biri (`meterSize / 10`).
     public static var barWidth: CGFloat { meterSize / 10.0 }
 
     /// Çubuklar arası boşluk; toplam genişlik kutuya tam oturur.
@@ -45,23 +43,21 @@ public enum NotchAudioMeter {
     }
 
     /// Tek bir çubuğun yüksekliği: `2 + (kutu-2) * level * ağırlık`.
-    /// Referans `_audio_bar_rects` ile aynı formül.
     public static func barHeight(level: CGFloat, weight: CGFloat) -> CGFloat {
         let clampedLevel = max(0.0, min(1.0, level))
         let raw = minimumBarHeight + (meterSize - minimumBarHeight) * clampedLevel * weight
         return max(minimumBarHeight, min(meterSize, raw))
     }
 
-    /// Çubuğun dikey konumu: merkezden simetrik büyüme.
-    /// Referans: `y = (height - h) / 2`.
+    /// Çubuğun dikey konumu: merkezden simetrik büyüme (`y = (height - h) / 2`).
     public static func barOriginY(height: CGFloat) -> CGFloat {
         (meterSize - height) / 2.0
     }
 
-    /// Zaman-tabanlı üstel yumuşatma; referans `AudioLevelMeter.update`.
+    /// Zaman-tabanlı üstel yumuşatma.
     ///
     /// Kare hızından bağımsızdır: `dt` ne olursa olsun aynı fiziksel
-    /// yanıtı verir. Referans da tam olarak bunu yapar.
+    /// yanıtı verir.
     ///
     /// - Parameters:
     ///   - level: Önceki yumuşatılmış seviye.

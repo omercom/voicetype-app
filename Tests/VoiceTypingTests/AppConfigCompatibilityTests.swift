@@ -97,7 +97,7 @@ final class AppConfigCompatibilityTests: XCTestCase {
         // Decode tavanı açık ama cömert olmalı (konuşmayı kırpmaz).
         XCTAssertEqual(cfg.decode_tokens_per_sec, 16)
         XCTAssertEqual(cfg.decode_token_base, 32)
-        // VAD varsayılanları AlwaysWhisper'ın ölçülmüş değerleriyle aynı.
+        // VAD varsayılanları.
         XCTAssertEqual(cfg.vad_gate_db, -60.0)
         XCTAssertEqual(cfg.vad_stay_ratio, 0.5)
         XCTAssertEqual(cfg.vad_silence_hold_sec, 0.4)

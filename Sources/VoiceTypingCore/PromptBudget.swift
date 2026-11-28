@@ -21,8 +21,7 @@ import Foundation
 /// üretmek için, ve kullanıcıya "önemli terimleri sona yazın" diyebilmek için.
 public enum PromptBudget {
 
-    /// Whisper decoder prompt penceresi (token). Referans
-    /// `WHISPER_PROMPT_TOKEN_LIMIT`.
+    /// Whisper decoder prompt penceresi üst sınırı (`224` token).
     public static let whisperTokenLimit = 224
 
     /// Japonca/Çince karakter başına token tahmini.
@@ -37,8 +36,8 @@ public enum PromptBudget {
     /// Metnin kaç Whisper token'ı tutacağını **kabaca** tahmin eder.
     ///
     /// Bilinçli olarak **abartır**: gerçek değerden yüksek tahmin etmek, sınırı
-    /// aşmamak adına güvenli tarafta kalmaktır. Referansın formülü: CJK
-    /// karakterler ×2, diğer her 4 karakter için 1 token.
+    /// aşmamak adına güvenli tarafta kalmaktır: CJK karakterler ×2,
+    /// diğer her 4 karakter için 1 token.
     public static func estimateTokens(_ text: String) -> Int {
         var cjkCount = 0
         var otherCount = 0

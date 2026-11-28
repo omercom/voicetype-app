@@ -1,12 +1,12 @@
 import XCTest
 @testable import VoiceTypingCore
 
-/// DecodeBudget: AlwaysWhisper'ın `decode_sample_len` formülünün uyarlaması.
+/// DecodeBudget: ses süresine bağlı token tavanı birim testleri.
 final class DecodeBudgetTests: XCTestCase {
 
     // MARK: - tokenCap
 
-    func testTokenCapFollowsAlwaysWhisperFormula() {
+    func testTokenCapFollowsLinearDurationFormula() {
         // 16 * saniye + 32
         XCTAssertEqual(DecodeBudget.tokenCap(audioSeconds: 1.0), 48)
         XCTAssertEqual(DecodeBudget.tokenCap(audioSeconds: 8.0), 160)
@@ -85,8 +85,7 @@ final class DecodeBudgetTests: XCTestCase {
     // MARK: - Sağlayıcı uyumu (canlı API testiyle doğrulanan gerçekler)
 
     func testDefaultConfigValuesMatchDocumentedConstants() {
-        // Bu sabitler implementation_plan'da belgelenen AlwaysWhisper
-        // değerleriyle eşleşmeli; sessizce sapmamalı.
+        // Sabitlerin varsayılan değerleri sessizce sapmamalı.
         XCTAssertEqual(DecodeBudget.defaultTokensPerSecond, 16)
         XCTAssertEqual(DecodeBudget.defaultTokenBase, 32)
     }

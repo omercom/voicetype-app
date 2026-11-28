@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import VoiceTypingCore
 
-final class OptimizationAndHexParityTests: XCTestCase {
+final class AudioPipelineOptimizationTests: XCTestCase {
     func testMicrophoneLingerPolicyNormalBluetoothAndRestart() {
         var policy = MicrophoneLingerPolicy(lingerSeconds: 20.0)
         XCTAssertEqual(policy.markCaptureEnded(at: 100.0, isBluetoothRoute: false), 20.0)

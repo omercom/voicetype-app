@@ -1,7 +1,7 @@
 import Foundation
 
 /// Tuş bırakıldıktan sonra son kelimenin/nefesin kesilmemesi için uyarlanabilir
-/// kuyruk penceresini yönetir (Hex `POST_RELEASE_TAIL` / `MAX_RELEASE_TAIL` yaklaşımı).
+/// kuyruk penceresini yönetir.
 struct ReleaseTailPolicy: Equatable {
     enum Decision: Equatable {
         case wait(TimeInterval)

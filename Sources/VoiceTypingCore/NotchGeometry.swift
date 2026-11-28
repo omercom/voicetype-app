@@ -7,8 +7,7 @@ import CoreGraphics
 /// bırakır, dolayısıyla çentiğe yapışan bir kapsülün nereye oturacağını
 /// tarif edemez. Gerçek kamera genişliği yalnızca
 /// `auxiliaryTopLeftArea` / `auxiliaryTopRightArea` ile ölçülebilir.
-/// Bu katman o ölçümü AppKit'ten bağımsız, saf ve test edilebilir tutar
-/// (AlwaysWhisper'ın `_island_anchor` mantığından uyarlanmıştır).
+/// Bu katman o ölçümü AppKit'ten bağımsız, saf ve test edilebilir tutar.
 public struct NotchAnchor: Equatable {
     /// Kameranın yatay merkezi (ekran koordinatı, sol-alt orijin).
     public let centerX: CGFloat
@@ -23,7 +22,7 @@ public struct NotchAnchor: Equatable {
     public let scale: CGFloat
 
     /// Eski AppKit sürümlerinde auxiliary alanlar yoksa kamerayı korumak için
-    /// ayrılan ihtiyatlı genişlik (AlwaysWhisper ile aynı).
+    /// ayrılan ihtiyatlı genişlik.
     public static let fallbackCameraWidth: CGFloat = 220.0
 
     /// Menü çubuğu varken çentikli ekranda gereken en küçük kamera yüksekliği.
@@ -172,8 +171,8 @@ public enum NotchLayout {
 
 /// Çentik morph animasyonu için tekdüze (monotone) yumuşatma.
 public enum IslandTween {
-    /// `1 - (1-p)^3` — hızlı başlar, yumuşak oturur. AlwaysWhisper'ın
-    /// `_island_tween` eğrisiyle aynı; üst/merkez noktası sabit kalır.
+    /// `1 - (1-p)^3` — hızlı başlar, yumuşak oturur.
+    /// Kübik ease-out eğrisi; üst/merkez noktası sabit kalır.
     public static func easeOut(_ progress: Double) -> Double {
         let p = min(1.0, max(0.0, progress))
         return 1 - pow(1 - p, 3)

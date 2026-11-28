@@ -31,7 +31,7 @@ final class PromptEchoGuardTests: XCTestCase {
     }
 
     func testCatchesMultiTermEcho() {
-        // Referans olayının birebir biçimi: birden çok terim art arda.
+        // Birden çok sözlük teriminin art arda yankılanması.
         XCTAssertTrue(PromptEchoGuard.isEcho("Notion, Figma", vocabulary: vocabulary))
     }
 
@@ -67,7 +67,7 @@ final class PromptEchoGuardTests: XCTestCase {
         // eşleşir; bu beklenen davranıştır ve aşağıdaki testle ayrımı
         // netleştiriyoruz.)
         let short = "Figma"
-        // Kısa ve tek terime denk → yankı sayılır (referans davranışı).
+        // Kısa ve tek terime denk → yankı sayılır.
         XCTAssertTrue(PromptEchoGuard.isEcho(short, vocabulary: vocabulary))
     }
 

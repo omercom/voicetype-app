@@ -12,18 +12,17 @@ import CoreGraphics
 ///
 /// ## Değerler
 ///
-/// | öğe | değer | kaynak |
+/// | öğe | değer | not |
 /// |---|---|---|
-/// | üst kulak (konkav) | 12pt | Boring Notch `topCornerRadius`; 6pt görünmüyordu |
-/// | alt köşe (konveks) | 24pt | kullanıcı isteği: "alt köşeler oval" |
-/// | köşe yumuşatma | 0.6 | Figma corner smoothing ≈ Apple squircle |
+/// | üst kulak (konkav) | 12pt | 6pt görünmüyordu |
+/// | alt köşe (konveks) | 24pt | oval alt köşeler |
+/// | köşe yumuşatma | 0.6 | Apple squircle eğrisi |
 ///
-/// **Üst kulak** referansla birebir aynıdır: köşe noktasını kontrol noktası
-/// alan ikinci derece Bezier. Bu, kulak ucunda yatay, yan kenarda dikey
-/// teğet verir — yani her iki kenara da yumuşak bağlanır.
+/// **Üst kulak** köşe noktasını kontrol noktası alan ikinci derece Bezier
+/// eğrisiyle çizilir. Bu, kulak ucunda yatay, yan kenarda dikey teğet verir
+/// — yani her iki kenara da yumuşak bağlanır.
 ///
 /// **Alt köşeler** squircle eğrisiyle çizilir (kübik + yay + kübik).
-/// Formül `figma-squircle` implementasyonundan uyarlanmıştır.
 public enum NotchShapePath {
 
     /// Üst kulak yarıçapı — konkav (ekrana birleşen içe kavis).
@@ -50,8 +49,7 @@ public enum NotchShapePath {
 
     // MARK: - Squircle parametreleri
 
-    /// Bir köşenin squircle parametreleri
-    /// (figma-squircle `getPathParamsForCorner`).
+    /// Bir köşenin squircle parametreleri.
     struct CornerParams: Equatable {
         let a: CGFloat, b: CGFloat, c: CGFloat, d: CGFloat
         /// Kavise girmeden önce düz kenarda tüketilen uzunluk.
@@ -118,7 +116,7 @@ public enum NotchShapePath {
         ]
     }
 
-    /// Konkav (içe dönük) "kulak" — referansın birebir formülü.
+    /// Konkav (içe dönük) "kulak" — köşe noktasını kontrol alan ikinci derece Bezier.
     ///
     /// Uç `T`den başlar, köşe noktası `C`yi **kontrol noktası** alarak `S`de
     /// biter. Bu sayede uçta teğet yatay, yan kenarda dikey olur → iki

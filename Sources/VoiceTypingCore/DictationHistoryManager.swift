@@ -136,7 +136,7 @@ public final class DictationHistoryManager {
         SoundManager.shared.playSuccess()
     }
 
-    // MARK: - Dışa Aktarma (Export - Speakr file_exporter esintisi)
+    // MARK: - Dışa Aktarma (Export)
 
     /// Dikte geçmişini Markdown biçiminde dışa aktarır.
     /// Şablon belirtilirse PromptTemplate ile değişkenler çözümlenir:

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Dikte sonrası mikrofon donanımını kısa süre sıcak tutma (Hex `MicrophoneLinger` deseni).
+/// Dikte sonrası mikrofon donanımını kısa süre sıcak tutma politikası.
 /// Bluetooth kulaklıklarda A2DP stereo profilini korumak için linger devre dışı kalır.
 struct MicrophoneLingerPolicy: Equatable {
     var lingerSeconds: TimeInterval

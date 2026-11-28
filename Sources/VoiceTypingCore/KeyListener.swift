@@ -299,7 +299,7 @@ public class KeyListener {
             return nil
         }
 
-        // 0. Option + Shift + V: Son dikteyi yeniden yapıştır (Hex ⌥⇧V akışı)
+        // 0. Option + Shift + V: Son dikteyi yeniden yapıştır
         if type == .keyDown,
            event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
            config.enable_repaste_shortcut,

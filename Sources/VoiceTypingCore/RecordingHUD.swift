@@ -17,12 +17,11 @@ public enum HUDPlacement: String {
     case pill
     /// MacBook çentiğine yapışan Dynamic Island.
     case notch
-    /// Hex tarzı saf Metal Dot Scope mini kapsül (metinsiz odak modu).
+    /// Saf Metal Dot Scope mini kapsül (metinsiz odak modu).
     case compact
 
     public static func resolve(_ raw: String) -> HUDPlacement {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized == "hex" { return .compact }
         return HUDPlacement(rawValue: normalized) ?? .pill
     }
 }
@@ -265,7 +264,7 @@ public class RecordingHUD: NSObject {
     private var pulsingDot: NSView!
     private var waveformContainer: NSView!
     private var waveformBars: [NSView] = []
-    /// Hex GPU/CoreGraphics Dot Scope görselleştiricisi (pill + compact modları).
+    /// GPU/CoreGraphics Dot Scope görselleştiricisi (pill + compact modları).
     private var dotScopeView: DotScopeView!
     /// Çentik moduna özel ekolayzır (alt kapsülünkinden bağımsız).
     private var notchMeterContainer: NSView!
@@ -295,7 +294,7 @@ public class RecordingHUD: NSObject {
     private var currentAccentMode: DotScopeAccentMode = .normal
     private var smoothedAudioLevel: CGFloat = 0.0
     /// Çentik ekolayzırı için ayrı, zaman-tabanlı yumuşatılmış seviye.
-    /// Referansın `AudioLevelMeter` davranışını birebir uygular; kapsülün
+    /// `NotchAudioMeter` zaman-tabanlı yumuşatma davranışını uygular; kapsülün
     /// seviyesinden bağımsızdır ki alt kapsülün hissi değişmesin.
     private var notchSmoothedLevel: CGFloat = 0.0
     private var notchLastTick: TimeInterval?
@@ -411,7 +410,7 @@ public class RecordingHUD: NSObject {
         visualEffectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
         contentView.addSubview(visualEffectView)
 
-        // 2. Yarı saydam koyu obsidyen katman (Hex renk uyumu & yüksek kontrast)
+        // 2. Yarı saydam koyu obsidyen katman (yüksek kontrast)
         darkTintView = NSBox(frame: contentView.bounds)
         darkTintView.autoresizingMask = [.width, .height]
         darkTintView.boxType = .custom
@@ -483,7 +482,7 @@ public class RecordingHUD: NSObject {
         notchWave = NotchWaveView(frame: NSRect(origin: .zero, size: NotchWaveView.size))
         notchMeterContainer.addSubview(notchWave)
 
-        // 3e. Hex Dot Scope Metal/CoreGraphics Görselleştiricisi (kapsül & kompakt mod)
+        // 3e. Dot Scope Metal/CoreGraphics Görselleştiricisi (kapsül & kompakt mod)
         dotScopeView = DotScopeView(
             frame: NSRect(x: 8, y: (hudHeight - 22.0) / 2.0, width: 34.0, height: 22.0),
             tuning: Self.pillBadgeTuning(),
@@ -663,7 +662,7 @@ public class RecordingHUD: NSObject {
         }
     }
 
-    /// Ayarlardan veya komutla canlı Hex Dot Scope animasyon önizlemesini çalıştırır.
+    /// Ayarlardan veya komutla canlı Dot Scope animasyon önizlemesini çalıştırır.
     public func runDemoPreview() {
         executeOnMainThread { [weak self] in
             guard let self else { return }

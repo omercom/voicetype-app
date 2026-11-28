@@ -1,6 +1,6 @@
 import Foundation
 
-/// Duration + bounce spring specification matching SwiftUI / Hex (`ω = 2π / duration`, `ζ = 1 − bounce`).
+/// Duration + bounce spring specification matching SwiftUI (`ω = 2π / duration`, `ζ = 1 − bounce`).
 public struct HUDSpringSpec: Equatable, Sendable {
     public let duration: Double
     public let bounce: Double

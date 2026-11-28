@@ -223,7 +223,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     // =========================================================================
-    // NSToolbar Delegasyonu (TG Pro / Apple Preferences Toolbar Standardı)
+    // NSToolbar Delegasyonu (macOS Preferences Toolbar Standardı)
     // =========================================================================
     private func setupToolbar(window: NSWindow) {
         toolbar = NSToolbar(identifier: "VoiceTypingPreferencesToolbar")
@@ -1718,7 +1718,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         hudStylePopUp = NSPopUpButton(frame: NSRect(x: 175, y: 510, width: 285, height: 26), pullsDown: false)
         hudStylePopUp.addItem(withTitle: "Alt-ortada kapsül (varsayılan)")
         hudStylePopUp.addItem(withTitle: "MacBook çentiği · Dynamic Island")
-        hudStylePopUp.addItem(withTitle: "Hex Minimal · Sadece Dot Scope (Yazısız)")
+        hudStylePopUp.addItem(withTitle: "Minimal · Sadece Dot Scope (Yazısız)")
         hudStylePopUp.target = self
         hudStylePopUp.action = #selector(hudStyleChanged(_:))
         container.addSubview(hudStylePopUp)
@@ -1744,7 +1744,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(hudProcessingEffectPopUp)
 
         hudNotchNoteLabel = createNoteLabel(
-            text: "Dynamic Island yalnızca çentikli MacBook ekranlarında görünür. Hex Minimal ise alt-ortada yazısız GPU dot-scope kapsülü gösterir.",
+            text: "Dynamic Island yalnızca çentikli MacBook ekranlarında görünür. Minimal ise alt-ortada yazısız GPU dot-scope kapsülü gösterir.",
             y: 576
         )
         container.addSubview(hudNotchNoteLabel)
@@ -1885,7 +1885,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         if !hasNotch {
             hudNotchNoteLabel.stringValue = "Bu ekranda çentik bulunamadı; Dynamic Island kullanılamaz."
         } else {
-            hudNotchNoteLabel.stringValue = "Dynamic Island yalnızca çentikli MacBook ekranlarında görünür. Hex Minimal ise alt-ortada yazısız GPU dot-scope kapsülü gösterir."
+            hudNotchNoteLabel.stringValue = "Dynamic Island yalnızca çentikli MacBook ekranlarında görünür. Minimal ise alt-ortada yazısız GPU dot-scope kapsülü gösterir."
         }
     }
 
@@ -2210,7 +2210,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     // =========================================================================
-    // YARDIMCI GÖRÜNÜM ÜRETİCİLERİ (TG Pro Layout Helpers)
+    // YARDIMCI GÖRÜNÜM ÜRETİCİLERİ (Layout Helpers)
     // =========================================================================
     private func createSectionLabel(text: String, y: CGFloat) -> NSTextField {
         let label = NSTextField(labelWithString: text)
@@ -2282,7 +2282,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
         super.showWindow(sender)
 
-        // Apple TG Pro standardı: Ekranın tam ortasında (visibleFrame merkezinde) konumlandır
+        // Ekranın tam ortasında (visibleFrame merkezinde) konumlandır
         if let window = window, let screen = window.screen ?? NSScreen.main {
             let visible = screen.visibleFrame
             let winFrame = window.frame

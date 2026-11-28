@@ -5,10 +5,10 @@ import Foundation
 /// Neden var: Whisper ailesi modelleri sessizlik veya arka plan gürültüsünde
 /// tekrara girebilir ("... teşekkürler teşekkürler ..." gibi) ve üretimi
 /// durduracak bir sınır olmadığında çıkarım süresi saniyelerden onlarca
-/// saniyeye çıkabilir. AlwaysWhisper bunu ses süresine bağlı bir token tavanıyla
+/// saniyeye çıkabilir. Bu katman üretimi ses süresine bağlı bir token tavanıyla
 /// sınırlar: `16 * saniye + 32`.
 ///
-/// Sağlayıcı gerçekleri (canlı API testiyle doğrulandı, bkz. implementation_plan):
+/// Sağlayıcı gerçekleri (canlı API testiyle doğrulandı):
 /// - **Gemini** `generateContent` `generationConfig.maxOutputTokens` kabul eder
 ///   → `tokenCap(audioSeconds:)` doğrudan kullanılır.
 /// - **Groq** `/audio/transcriptions` `max_tokens` parametresini **reddeder**
@@ -26,7 +26,7 @@ public enum DecodeBudget {
 
     /// Alt sınır: formülün tabanı. `16 * 0 + 32 = 32` olduğu için hiçbir
     /// pozitif süre bu değerin altına inmez; yapay bir taban koymak
-    /// AlwaysWhisper'ın formülünü kısa kayıtlarda bozardı.
+    /// kısa kayıtlardaki doğrusal orantıyı bozardı.
     public static let minimumTokenCap = 32
 
     /// Üst sınır: sağlayıcıların kabul ettiği makul çıktı aralığı.

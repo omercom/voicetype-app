@@ -572,7 +572,7 @@ public class AudioRecorder: NSObject {
         stopEngine(oldEngine, removeTap: hadTap)
 
         // Kısa donanım duraklamalarında (50ms..250ms) akış zaman çizelgesini korumak için
-        // eşdeğer miktarda PCM16 sessizlik dolgusu ekle (Hex MAX_PADDED_GAP deseni).
+        // eşdeğer miktarda PCM16 sessizlik dolgusu ekle.
         var padChunks: [Data]? = nil
         var padCallback: ((Data) -> Void)? = nil
 

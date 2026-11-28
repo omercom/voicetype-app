@@ -14,7 +14,7 @@ public enum NotchTypography {
 
     /// Çentik modunda taban (en büyük) yazı boyutu.
     ///
-    /// Yolculuk: referans 28pt → geri bildirimle 24pt → şimdi 20pt.
+    /// Geri bildirimlerle 24pt'den 20pt'ye indirildi.
     /// 20pt seçildi çünkü sabit ada genişliğinde (400pt) tam boyutta
     /// ~105 karakter sığıyor; 24pt'de bu ~87 karakterdi. Yani yazı daha
     /// uzun süre tam boyutta kalır ve küçülme daha geç başlar — hem daha

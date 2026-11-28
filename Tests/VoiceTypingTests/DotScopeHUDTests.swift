@@ -79,8 +79,6 @@ final class DotScopeHUDTests: XCTestCase {
         XCTAssertEqual(HUDPlacement.resolve("pill"), .pill)
         XCTAssertEqual(HUDPlacement.resolve("notch"), .notch)
         XCTAssertEqual(HUDPlacement.resolve("compact"), .compact)
-        XCTAssertEqual(HUDPlacement.resolve("hex"), .compact)
-        XCTAssertEqual(HUDPlacement.resolve("HEX"), .compact)
 
         XCTAssertEqual(AppConfig.defaultConfig.hud_style, "pill")
         XCTAssertEqual(AppConfig.defaultConfig.hud_processing_effect, "flow")

@@ -7,9 +7,7 @@ import Foundation
 /// ses işleme hattının hangi yolu seçeceğine ve çağrı katmanının hangi
 /// parametreleri gönderebileceğine tek bir kaynaktan karar verir.
 ///
-/// Tasarım kaynağı: Speakr'ın `TranscriptionCapability` enum'u
-/// (reference/speakr/src/services/transcription/base.py). Swift'te OptionSet
-/// olarak modellendi; sağlayıcı başına bir bit maskesi tutulur.
+/// Swift'te OptionSet olarak modellendi; sağlayıcı başına bir bit maskesi tutulur.
 public struct TranscriptionCapabilities: OptionSet, Sendable, Hashable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }

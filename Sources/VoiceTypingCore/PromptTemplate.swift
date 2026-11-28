@@ -2,11 +2,9 @@ import Foundation
 
 /// Sistem istemlerinde `{{degisken}}` yer tutucularını çözer.
 ///
-/// Tasarım kaynağı: Speakr'ın `prompt_variables.py` modülü
-/// (reference/speakr/src/utils/prompt_variables.py). Oradaki güvenlik
-/// sınırları (değişken sayısı, değer uzunluğu, toplam uzunluk) aynen
-/// korunmuştur; amaç istemin kontrolsüz büyümesini ve kullanıcı girdisinin
-/// istemi boğmasını engellemektir.
+/// Güvenlik sınırları (değişken sayısı, değer uzunluğu, toplam uzunluk)
+/// istemin kontrolsüz büyümesini ve kullanıcı girdisinin istemi boğmasını
+/// engeller.
 public enum PromptTemplate {
     /// Tek bir istemde tanımlanabilecek en fazla değişken sayısı.
     public static let maxVariables = 50

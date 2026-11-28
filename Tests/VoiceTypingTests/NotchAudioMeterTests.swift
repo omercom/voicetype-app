@@ -1,34 +1,34 @@
 import XCTest
 @testable import VoiceTypingCore
 
-/// Çentik ekolayzırının referans (AlwaysWhisper) ölçülerini kilitler.
+/// Çentik ekolayzırının ölçülerini ve matematik kurallarını kilitler.
 ///
 /// Bu testlerin varlık sebebi: bu değerler birkaç kez yanlışlıkla değiştirildi
-/// ve ekranda VU metre görünmez/kayık çıktı. Artık referans ölçüleri
+/// ve ekranda VU metre görünmez/kayık çıktı. Artık ölçüler
 /// kod içinde sabit ve burada doğrulanıyor.
 final class NotchAudioMeterTests: XCTestCase {
 
-    // MARK: - Referans sabitleri
+    // MARK: - Sabitler
 
     func testMeterBoxIsTwentyPoints() {
-        // Referans: _make_audio_meter_view → NSMakeRect(0, 0, 20, 20)
+        // 20x20 pt kapsayıcı kutu
         XCTAssertEqual(NotchAudioMeter.meterSize, 20.0)
     }
 
-    func testBarCountAndWeightsMatchReference() {
-        // Referans: (.45, .75, 1.0, .75, .45) — 5 simetrik çubuk.
+    func testBarCountAndWeightsAreSymmetric() {
+        // (.45, .75, 1.0, .75, .45) — 5 simetrik çubuk.
         XCTAssertEqual(NotchAudioMeter.barWeights, [0.45, 0.75, 1.0, 0.75, 0.45])
         // Simetrik olmalı: baştan ve sondan okunuşu aynı.
         XCTAssertEqual(NotchAudioMeter.barWeights, NotchAudioMeter.barWeights.reversed())
     }
 
     func testBarWidthIsOneTenthOfBox() {
-        // Referans: bar_width = width / 10
+        // barWidth = width / 10
         XCTAssertEqual(NotchAudioMeter.barWidth, 2.0, accuracy: 0.0001)
     }
 
     func testBarsFillTheBoxExactly() {
-        // Referans: spacing = (width - 5*bar_width) / 4 → çubuklar + boşluklar
+        // spacing = (width - 5*barWidth) / 4 → çubuklar + boşluklar
         // kutuyu tam doldurur, taşma olmaz.
         let origins = NotchAudioMeter.barOriginsX()
         XCTAssertEqual(origins.count, NotchAudioMeter.barWeights.count)
@@ -38,7 +38,7 @@ final class NotchAudioMeterTests: XCTestCase {
     }
 
     func testMinimumBarHeightIsTwoPoints() {
-        // Referans: 2 + (height - 2) * level * weight → level 0'da 2pt.
+        // 2 + (height - 2) * level * weight → level 0'da 2pt.
         XCTAssertEqual(NotchAudioMeter.barHeight(level: 0, weight: 1.0), 2.0, accuracy: 0.0001)
         XCTAssertEqual(NotchAudioMeter.minimumBarHeight, 2.0)
     }
@@ -61,7 +61,7 @@ final class NotchAudioMeterTests: XCTestCase {
     }
 
     func testBarGrowsSymmetricallyFromCenter() {
-        // Referans: y = (height - h) / 2 → çubuk dikey merkezde kalır.
+        // y = (height - h) / 2 → çubuk dikey merkezde kalır.
         // Kısa ve uzun çubukların merkezi aynı olmalı.
         let shortH = NotchAudioMeter.barHeight(level: 0.1, weight: 1.0)
         let tallH = NotchAudioMeter.barHeight(level: 0.9, weight: 1.0)
@@ -72,15 +72,15 @@ final class NotchAudioMeterTests: XCTestCase {
         XCTAssertEqual(shortCenter, NotchAudioMeter.meterSize / 2, accuracy: 0.0001)
     }
 
-    // MARK: - Yumuşatma (referans AudioLevelMeter)
+    // MARK: - Yumuşatma
 
     func testSmoothRisesFasterThanItFalls() {
-        // Referans tau: attack .035, release .18 → yükseliş daha çevik.
+        // attack tau = 0.035, release tau = 0.18 → yükseliş daha çevik.
         let dt = 1.0 / 30.0
         let rising = NotchAudioMeter.smooth(level: 0.0, target: 1.0, dt: dt)
         let falling = NotchAudioMeter.smooth(level: 1.0, target: 0.0, dt: dt)
         XCTAssertGreaterThan(rising - 0.0, 1.0 - falling,
-                             "Yükseliş, düşüşten daha hızlı olmalı (referans davranışı)")
+                             "Yükseliş, düşüşten daha hızlı olmalı")
     }
 
     func testSmoothIsFrameRateIndependent() {
@@ -95,7 +95,7 @@ final class NotchAudioMeterTests: XCTestCase {
     }
 
     func testSmoothSnapsToZeroBelowThreshold() {
-        // Referans: level < .005 → 0.0 (sessizlikte göstergenin titremesini önler).
+        // level < 0.005 → 0.0 (sessizlikte göstergenin titremesini önler).
         let result = NotchAudioMeter.smooth(level: 0.004, target: 0.0, dt: 0.1)
         XCTAssertEqual(result, 0.0)
     }
@@ -109,8 +109,8 @@ final class NotchAudioMeterTests: XCTestCase {
 
     // MARK: - Renk eşiği
 
-    func testActiveThresholdMatchesReference() {
-        // Referans: level > .02 → systemGreen, aksi halde systemGray.
+    func testActiveThresholdBehavior() {
+        // level > 0.02 → aktif, aksi halde pasif.
         XCTAssertEqual(NotchAudioMeter.activeThreshold, 0.02)
         XCTAssertFalse(NotchAudioMeter.isActive(level: 0.0))
         XCTAssertFalse(NotchAudioMeter.isActive(level: 0.02), "Eşitlik aktif sayılmaz")

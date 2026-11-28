@@ -6,7 +6,7 @@ import XCTest
 /// Form iki farklı eğri tekniği kullanır ve testler bunun sessizce
 /// bozulmasını engeller:
 ///   - **Üst kulak**: konkav, köşe noktasını kontrol alan ikinci derece
-///     Bezier (referans uygulamayla birebir).
+///     Bezier.
 ///   - **Alt köşe**: konveks **squircle** (kübik + yay + kübik) — düz
 ///     `cornerRadius`'un yaptığı eğrilik sıçramasını önler.
 final class NotchShapePathTests: XCTestCase {
@@ -38,7 +38,7 @@ final class NotchShapePathTests: XCTestCase {
     }
 
     func testSmoothingMatchesAppleSquircle() {
-        // 0.6 Figma'nın Apple squircle eşdeğeridir.
+        // 0.6 Apple squircle yumuşatma değeridir.
         XCTAssertEqual(NotchShapePath.cornerSmoothing, 0.6, accuracy: 0.001)
     }
 
@@ -129,7 +129,7 @@ final class NotchShapePathTests: XCTestCase {
         guard case let .quad(end, control) = segs[1] else {
             return XCTFail("İkinci segment üst-sol kulak olmalı")
         }
-        // Referans formülü: kontrol = köşe noktası (x = minX + top, y = maxY)
+        // Kontrol noktası köşe noktasıdır (x = minX + top, y = maxY)
         XCTAssertEqual(control.x, rect.minX + NotchShapePath.topCornerRadius, accuracy: 0.001)
         XCTAssertEqual(control.y, rect.maxY, accuracy: 0.001)
         // Bitiş: yan kenarın üst ucu

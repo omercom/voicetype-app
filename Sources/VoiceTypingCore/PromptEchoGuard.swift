@@ -8,10 +8,8 @@ import Foundation
 /// gürültü üzerinde bu terimleri "duymuş gibi" üretebilir. Sonuç: kullanıcı
 /// hiçbir şey söylemediği hâlde metne sözlük terimleri düşer.
 ///
-/// Bu **gerçek bir olaydır** — referans uygulamada yaşanmış ve
-/// `is_prompt_echo()` fonksiyonu tam bu yüzden yazılmıştır (girdi: sözlüğe
-/// `"データベース, Notion"` yazan kullanıcı, sessizlikte bu metni çıktı olarak
-/// almıştır).
+/// Örneğin sözlüğe özel terimler ekleyen kullanıcı, sessizlikte bu terimleri
+/// çıktı olarak alabilir; bu sınıf sözlük yankısını otomatik engeller.
 ///
 /// ## Sözlük listesinden farkı
 ///
@@ -23,8 +21,7 @@ public enum PromptEchoGuard {
 
     /// Eko sayılabilecek en uzun metin (karakter).
     ///
-    /// Referans `PROMPT_ECHO_MAX_CHARS = 24`. Daha uzun metin gerçek bir
-    /// cümledir; eko değildir.
+    /// 24 karakter üstündeki metin gerçek bir cümledir; eko değildir.
     public static let maximumEchoCharacters = 24
 
     /// Metnin sözlüğün yankısı olup olmadığı.
