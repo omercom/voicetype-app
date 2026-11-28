@@ -62,7 +62,7 @@ public final class AudioDuckingService: @unchecked Sendable {
         }
 
         let deviceName = getDeviceName(for: deviceID)
-        let nativeDuckScalar = resolvedNativeDuckScalar(attenuationDB: clampedDB, for: deviceID)
+        let nativeDuckScalar = resolvedNativeDuckScalar(attenuationDB: clampedDB)
 
         return performDuckLocked(
             deviceID: deviceID,
@@ -80,12 +80,9 @@ public final class AudioDuckingService: @unchecked Sendable {
         return duckAudio(attenuationDB: equivalentDB)
     }
 
-    private func resolvedNativeDuckScalar(attenuationDB: Float, for deviceID: AudioDeviceID) -> Float {
-        if let mapped = decibelsToScalar(attenuationDB, for: deviceID) {
-            return max(0.45, min(0.85, mapped))
-        }
-        let perceptualFallback = pow(Float(10.0), attenuationDB / Float(60.0))
-        return max(0.45, min(0.85, perceptualFallback))
+    private func resolvedNativeDuckScalar(attenuationDB: Float) -> Float {
+        let linearDuck = pow(Float(10.0), attenuationDB / Float(20.0))
+        return max(0.15, min(0.85, linearDuck))
     }
 
     private func performDuckLocked(

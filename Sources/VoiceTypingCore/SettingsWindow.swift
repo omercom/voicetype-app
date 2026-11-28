@@ -152,6 +152,10 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var testStatusLabel: NSTextField!
     private var testAudioResultLabel: NSTextField!
     private var testRecordButton: NSButton!
+    private var micProcessingPopUp: NSPopUpButton!
+    private var highPassFilterCheckbox: NSButton!
+    private var micHardwareReadoutLabel: NSTextField!
+    private var optimizeMicGainButton: NSButton!
 
     // Footer
     private var statusMessageLabel: NSTextField!
@@ -384,6 +388,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         }
         if index < segmentedControl.segmentCount {
             segmentedControl.selectedSegment = index
+        }
+        if index == 3 {
+            refreshMicHardwareReadout()
         }
         // Sekme değiştiğinde herhangi bir metin kutusunun otomatik seçilmesini (mavi odak çerçevesi ve metin vurgusu) önle
         DispatchQueue.main.async { [weak self] in
@@ -2008,10 +2015,10 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(createSeparator(y: 222))
 
         // 4. MİKROFON DONANIM VE DEŞİFRE TESTİ
-        let testSectionLabel = createSectionLabel(text: "Donanım Testi", y: 236)
+        let testSectionLabel = createSectionLabel(text: "Donanım Testi", y: 232)
         container.addSubview(testSectionLabel)
 
-        testRecordButton = NSButton(frame: NSRect(x: 175, y: 233, width: 170, height: 28))
+        testRecordButton = NSButton(frame: NSRect(x: 175, y: 229, width: 170, height: 28))
         testRecordButton.title = "2 Sn Test Kaydı Yap"
         testRecordButton.bezelStyle = .rounded
         testRecordButton.target = self
@@ -2019,18 +2026,18 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(testRecordButton)
 
         testStatusLabel = NSTextField(labelWithString: "Durum: Hazır (Butona basıp konuşun)")
-        testStatusLabel.frame = NSRect(x: 355, y: 237, width: 260, height: 20)
+        testStatusLabel.frame = NSRect(x: 355, y: 233, width: 260, height: 20)
         testStatusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         testStatusLabel.textColor = .secondaryLabelColor
         container.addSubview(testStatusLabel)
 
         let testNote = NSTextField(labelWithString: "Mikrofon ve seçili yapay zeka modelini 2 saniyelik sesle test edin.")
-        testNote.frame = NSRect(x: 175, y: 265, width: 440, height: 18)
+        testNote.frame = NSRect(x: 175, y: 260, width: 440, height: 18)
         testNote.font = NSFont.systemFont(ofSize: 11)
         testNote.textColor = .secondaryLabelColor
         container.addSubview(testNote)
 
-        let resultContainer = NSBox(frame: NSRect(x: 175, y: 289, width: 440, height: 115))
+        let resultContainer = NSBox(frame: NSRect(x: 175, y: 280, width: 440, height: 76))
         resultContainer.boxType = .custom
         resultContainer.isTransparent = false
         resultContainer.borderWidth = 1
@@ -2041,17 +2048,68 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
         let resultFlipped = FlippedContentView(frame: resultContainer.bounds)
         testAudioResultLabel = NSTextField(wrappingLabelWithString: "Test butonuna bastıktan sonra konuşun; ses seviyesi ve model deşifresi burada görüntülenir.")
-        testAudioResultLabel.frame = NSRect(x: 12, y: 10, width: 416, height: 95)
+        testAudioResultLabel.frame = NSRect(x: 12, y: 8, width: 416, height: 60)
         testAudioResultLabel.font = NSFont.systemFont(ofSize: 11.5)
         testAudioResultLabel.textColor = .secondaryLabelColor
-        testAudioResultLabel.maximumNumberOfLines = 5
+        testAudioResultLabel.maximumNumberOfLines = 4
         resultFlipped.addSubview(testAudioResultLabel)
 
         resultContainer.contentView = resultFlipped
         container.addSubview(resultContainer)
 
+        // Ayırıcı
+        container.addSubview(createSeparator(y: 364))
+
+        // 5. MİKROFON KALİTESİ & KAZANÇ (DSP)
+        let dspSectionLabel = createSectionLabel(text: "Mikrofon DSP", y: 376)
+        container.addSubview(dspSectionLabel)
+
+        micProcessingPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 372, width: 440, height: 26), pullsDown: false)
+        micProcessingPopUp.addItem(withTitle: "Standart: Düşük Gecikme + 80 Hz HPF (Önerilen · Müzikle Uyumlu)")
+        micProcessingPopUp.lastItem?.representedObject = "auto"
+        micProcessingPopUp.addItem(withTitle: "Apple Voice Processing (Yankı Giderme · Deneysel — Müziği Kekelettirebilir)")
+        micProcessingPopUp.lastItem?.representedObject = "apple_voice_processing"
+        micProcessingPopUp.addItem(withTitle: "Ham Mikrofon (Harici Ses Kartı / Stüdyo)")
+        micProcessingPopUp.lastItem?.representedObject = "raw"
+        micProcessingPopUp.target = self
+        micProcessingPopUp.action = #selector(micProcessingModeChanged(_:))
+        container.addSubview(micProcessingPopUp)
+
+        highPassFilterCheckbox = NSButton(
+            checkboxWithTitle: "80 Hz Alt-Ses / Fan & Masa Uğultusu Filtresi (Zero-Latency HPF)",
+            target: self,
+            action: #selector(checkboxChanged(_:))
+        )
+        highPassFilterCheckbox.frame = NSRect(x: 175, y: 403, width: 440, height: 18)
+        container.addSubview(highPassFilterCheckbox)
+
+        let gainLabel = createSectionLabel(text: "Donanım Kazancı", y: 429)
+        container.addSubview(gainLabel)
+
+        micHardwareReadoutLabel = NSTextField(wrappingLabelWithString: "Mikrofon donanım bilgisi taranıyor...")
+        micHardwareReadoutLabel.frame = NSRect(x: 175, y: 426, width: 280, height: 34)
+        micHardwareReadoutLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        micHardwareReadoutLabel.textColor = .secondaryLabelColor
+        micHardwareReadoutLabel.maximumNumberOfLines = 2
+        micHardwareReadoutLabel.lineBreakMode = .byTruncatingMiddle
+        container.addSubview(micHardwareReadoutLabel)
+
+        optimizeMicGainButton = NSButton(frame: NSRect(x: 462, y: 427, width: 153, height: 28))
+        optimizeMicGainButton.title = "Kazancı %75 Yap"
+        optimizeMicGainButton.bezelStyle = .rounded
+        optimizeMicGainButton.target = self
+        optimizeMicGainButton.action = #selector(optimizeMicGainClicked)
+        container.addSubview(optimizeMicGainButton)
+
+        let dspNote = createNoteLabel(
+            text: "Standart mod AUHAL + 80 Hz HPF + yerel ducking ile müziği bozmaz. Kazanç %45 altındaysa yükseltebilirsiniz.",
+            y: 465
+        )
+        dspNote.frame = NSRect(x: 175, y: 465, width: 440, height: 30)
+        container.addSubview(dspNote)
+
         let tipLabel = NSTextField(labelWithString: "💡 İzinler tamamlandığında Sistem Ayarları gizlenir; açık işleriniz sonlandırılmaz.")
-        tipLabel.frame = NSRect(x: 175, y: 416, width: 440, height: 20)
+        tipLabel.frame = NSRect(x: 175, y: 506, width: 440, height: 20)
         tipLabel.font = NSFont.systemFont(ofSize: 10.5)
         tipLabel.textColor = .tertiaryLabelColor
         container.addSubview(tipLabel)
@@ -2553,6 +2611,18 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         default: mouseTriggerPopUp.selectItem(at: 0)
         }
 
+        let micMode = MicrophoneProcessingMode.resolve(cfg.microphone_processing_mode).rawValue
+        if let idx = (0..<micProcessingPopUp.numberOfItems).first(where: {
+            (micProcessingPopUp.item(at: $0)?.representedObject as? String) == micMode
+        }) {
+            micProcessingPopUp.selectItem(at: idx)
+        } else {
+            micProcessingPopUp.selectItem(at: 0)
+        }
+        highPassFilterCheckbox.state = cfg.enable_high_pass_filter ? .on : .off
+        updateMicProcessingControls()
+        refreshMicHardwareReadout()
+
         updateSystemPromptVisibility()
 
         statusMessageLabel.stringValue = "Değişiklikler anında kaydedilir."
@@ -3026,6 +3096,78 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     // =========================================================================
     // OTOMATİK KAYIT & METİN DELEGELERİ (Modeless Auto-Save & Debounce)
     // =========================================================================
+    @objc private func micProcessingModeChanged(_ sender: NSPopUpButton) {
+        updateMicProcessingControls()
+        autoSave()
+        if !AudioRecorder.shared.isRecording {
+            AudioRecorder.shared.cleanTeardown()
+            AudioRecorder.shared.warm()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.refreshMicHardwareReadout()
+        }
+    }
+
+    private func updateMicProcessingControls() {
+        let selectedMode = (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? "auto"
+        let isRaw = (selectedMode == "raw")
+        highPassFilterCheckbox?.isEnabled = !isRaw
+        highPassFilterCheckbox?.toolTip = isRaw ? "Ham Mikrofon modunda 80 Hz HPF devre dışıdır." : nil
+    }
+
+    @objc private func optimizeMicGainClicked() {
+        let ok = AudioRecorder.shared.setDefaultInputHardwareGain(0.75)
+        refreshMicHardwareReadout()
+        if ok {
+            SoundManager.shared.playSuccess()
+        } else {
+            SoundManager.shared.playCancel()
+        }
+    }
+
+    private func refreshMicHardwareReadout() {
+        guard let label = micHardwareReadoutLabel else { return }
+        let info = AudioRecorder.shared.currentInputHardwareInfo()
+        let srText: String
+        if info.sampleRate > 0 {
+            let kHz = info.sampleRate / 1000.0
+            if abs(kHz.rounded() - kHz) < 0.05 {
+                srText = "\(Int(kHz.rounded())) kHz"
+            } else {
+                srText = String(format: "%.1f kHz", kHz)
+            }
+        } else {
+            srText = "?"
+        }
+        let gainText: String
+        if let g = info.hardwareGainScalar {
+            let pct = Int((g * 100.0).rounded())
+            gainText = info.isGainCriticallyLow ? "%\(pct) (⚠️ Düşük)" : "%\(pct) (İyi)"
+        } else {
+            gainText = "Otomatik"
+        }
+        let selectedMode = MicrophoneProcessingMode.resolve(
+            (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? ConfigManager.shared.config.microphone_processing_mode
+        )
+        let vpText: String
+        if info.voiceProcessingActive {
+            vpText = "Apple VP Aktif"
+        } else if selectedMode == .raw {
+            vpText = "Ham Mod"
+        } else if info.isBluetooth {
+            vpText = "Bluetooth Modu"
+        } else {
+            vpText = "Standart"
+        }
+        label.stringValue = "\(info.name) · \(info.transportLabel) · \(srText)\nKazanç: \(gainText) · \(vpText)"
+        if info.isGainCriticallyLow {
+            label.textColor = .systemOrange
+        } else {
+            label.textColor = .secondaryLabelColor
+        }
+        optimizeMicGainButton?.isEnabled = info.hardwareGainScalar != nil
+    }
+
     @objc private func checkboxChanged(_ sender: NSButton) {
         if sender === translationCheckbox {
             refreshAppleTranslationStatus()
@@ -3175,7 +3317,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.background_audio_mode = bgAudioMode
             cfg.enable_microphone_boost = micBoostOn
             cfg.pause_media_playback = (bgAudioMode == "pause")
-            cfg.mute_system_audio = (bgAudioMode == "ducking" || bgAudioMode == "pause")
+            cfg.mute_system_audio = (bgAudioMode == "pause")
             cfg.show_dock_icon = showDock
             cfg.only_in_text_fields = onlyInTextFieldsOn
             cfg.restore_target_focus = restoreTargetFocus
@@ -3190,6 +3332,8 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.keep_microphone_warm_seconds = selectedMicLingerSeconds()
             cfg.enable_caps_lock_dictation = capsLockDictationCheckbox.state == .on
             cfg.mouse_trigger_button = selectedMouseTriggerButton()
+            cfg.microphone_processing_mode = (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? "auto"
+            cfg.enable_high_pass_filter = (highPassFilterCheckbox?.state == .on)
         }
 
         AppDelegate.updateDockVisibility(showDock)

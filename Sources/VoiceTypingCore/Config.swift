@@ -147,6 +147,8 @@ public struct AppConfig: Codable {
     public var keep_microphone_warm_seconds: Int
     public var enable_caps_lock_dictation: Bool
     public var mouse_trigger_button: Int // 0=kapalı, 3=Mouse 4, 4=Mouse 5
+    public var microphone_processing_mode: String // "auto", "apple_voice_processing", "raw"
+    public var enable_high_pass_filter: Bool // 80 Hz alt-ses/uğultu filtresi
 
     public static let defaultGeminiSystemPrompt = "Sen profesyonel bir ses deşifre asistanısın. Kullanıcının konuşmasını dinle ve doğrudan yazıya dök. Asla selamlama, özet, onaylama ('Tabii ki', 'Anladım' gibi) veya fazladan yorum ekleme; sadece konuşulan metni temiz, doğru imla ve akıcı bir dille yaz."
 
@@ -164,7 +166,7 @@ public struct AppConfig: Codable {
         restore_clipboard: true,
         paste_delay_ms: 20,
         min_record_duration: 0.20,
-        mute_system_audio: true,
+        mute_system_audio: false,
         pause_media_playback: true,
         background_audio_mode: "ducking",
         enable_microphone_boost: true,
@@ -198,7 +200,9 @@ public struct AppConfig: Codable {
         translation_provider: "auto",
         keep_microphone_warm_seconds: 20,
         enable_caps_lock_dictation: false,
-        mouse_trigger_button: 0
+        mouse_trigger_button: 0,
+        microphone_processing_mode: "auto",
+        enable_high_pass_filter: true
     )
 
     enum CodingKeys: String, CodingKey {
@@ -215,6 +219,7 @@ public struct AppConfig: Codable {
         case vad_gate_db, vad_stay_ratio, vad_silence_hold_sec, vad_max_segment_sec
         case enable_translation, translation_target_language, translation_provider
         case keep_microphone_warm_seconds, enable_caps_lock_dictation, mouse_trigger_button
+        case microphone_processing_mode, enable_high_pass_filter
     }
 
     public init(
@@ -231,7 +236,7 @@ public struct AppConfig: Codable {
         restore_clipboard: Bool,
         paste_delay_ms: Int,
         min_record_duration: Double,
-        mute_system_audio: Bool = true,
+        mute_system_audio: Bool = false,
         pause_media_playback: Bool = true,
         background_audio_mode: String = "ducking",
         enable_microphone_boost: Bool = true,
@@ -265,7 +270,9 @@ public struct AppConfig: Codable {
         translation_provider: String = "auto",
         keep_microphone_warm_seconds: Int = 20,
         enable_caps_lock_dictation: Bool = false,
-        mouse_trigger_button: Int = 0
+        mouse_trigger_button: Int = 0,
+        microphone_processing_mode: String = "auto",
+        enable_high_pass_filter: Bool = true
     ) {
         self.provider = provider
         self.groq_api_key = groq_api_key
@@ -315,6 +322,8 @@ public struct AppConfig: Codable {
         self.keep_microphone_warm_seconds = keep_microphone_warm_seconds
         self.enable_caps_lock_dictation = enable_caps_lock_dictation
         self.mouse_trigger_button = mouse_trigger_button
+        self.microphone_processing_mode = microphone_processing_mode
+        self.enable_high_pass_filter = enable_high_pass_filter
     }
 
     public init(from decoder: Decoder) throws {
@@ -332,7 +341,7 @@ public struct AppConfig: Codable {
         restore_clipboard = try container.decodeIfPresent(Bool.self, forKey: .restore_clipboard) ?? true
         paste_delay_ms = try container.decodeIfPresent(Int.self, forKey: .paste_delay_ms) ?? 20
         min_record_duration = try container.decodeIfPresent(Double.self, forKey: .min_record_duration) ?? 0.20
-        mute_system_audio = try container.decodeIfPresent(Bool.self, forKey: .mute_system_audio) ?? true
+        mute_system_audio = try container.decodeIfPresent(Bool.self, forKey: .mute_system_audio) ?? false
         pause_media_playback = try container.decodeIfPresent(Bool.self, forKey: .pause_media_playback) ?? true
         background_audio_mode = try container.decodeIfPresent(String.self, forKey: .background_audio_mode) ?? "ducking"
         enable_microphone_boost = try container.decodeIfPresent(Bool.self, forKey: .enable_microphone_boost) ?? true
@@ -367,6 +376,8 @@ public struct AppConfig: Codable {
         keep_microphone_warm_seconds = try container.decodeIfPresent(Int.self, forKey: .keep_microphone_warm_seconds) ?? 20
         enable_caps_lock_dictation = try container.decodeIfPresent(Bool.self, forKey: .enable_caps_lock_dictation) ?? false
         mouse_trigger_button = try container.decodeIfPresent(Int.self, forKey: .mouse_trigger_button) ?? 0
+        microphone_processing_mode = try container.decodeIfPresent(String.self, forKey: .microphone_processing_mode) ?? "auto"
+        enable_high_pass_filter = try container.decodeIfPresent(Bool.self, forKey: .enable_high_pass_filter) ?? true
     }
 
     public static func parseVoiceSnippets(from text: String) -> [String: String] {
@@ -550,6 +561,11 @@ public class ConfigManager {
         if finalConfig.provider.lowercased() == "openai" {
             finalConfig.provider = TranscriptionProviderRegistry.defaultProviderID
         }
+        var cleanedDuckingMute = false
+        if finalConfig.background_audio_mode.lowercased() == "ducking" && finalConfig.mute_system_audio {
+            finalConfig.mute_system_audio = false
+            cleanedDuckingMute = true
+        }
 
         self.configURL = primaryConfigURL
         self.config = finalConfig
@@ -557,7 +573,7 @@ public class ConfigManager {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: legacyConfigURL.path)
 
         // Eğer birincil dosyada henüz kayıt yoksa veya API anahtarları olan yapılandırma varsa hemen senkronize et
-        if !FileManager.default.fileExists(atPath: primaryConfigURL.path) || !finalConfig.gemini_api_key.isEmpty || !finalConfig.groq_api_key.isEmpty || !finalConfig.assemblyai_api_key.isEmpty {
+        if cleanedDuckingMute || !FileManager.default.fileExists(atPath: primaryConfigURL.path) || !finalConfig.gemini_api_key.isEmpty || !finalConfig.groq_api_key.isEmpty || !finalConfig.assemblyai_api_key.isEmpty {
             _ = save()
         }
 

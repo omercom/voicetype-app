@@ -11,6 +11,9 @@ public class AudioRecorder: NSObject {
     private var audioConverter: AVAudioConverter?
     private var conversionBuffer: AVAudioPCMBuffer?
     private var preparedHardwareFormat: AVAudioFormat?
+    private var voiceProcessingActive = false
+    private var highPassEnabledForRecording = true
+    private let highPassFilter = VoiceHighPassFilter(sampleRate: 48_000.0, cutoffHz: 80.0)
     private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
 
     private var startTime: CFAbsoluteTime = 0
@@ -299,6 +302,155 @@ public class AudioRecorder: NSObject {
         timer.resume()
     }
 
+    public func currentInputHardwareInfo() -> InputHardwareInfo {
+        lock.lock()
+        let vpActive = voiceProcessingActive
+        let cachedSR = preparedHardwareFormat?.sampleRate ?? 0
+        let cachedCh = Int(preparedHardwareFormat?.channelCount ?? 0)
+        lock.unlock()
+
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let devStatus = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        guard devStatus == noErr, deviceID != kAudioObjectUnknown else {
+            return InputHardwareInfo(
+                deviceID: AudioDeviceID(kAudioObjectUnknown),
+                name: "Bilinmeyen Mikrofon",
+                sampleRate: cachedSR,
+                channelCount: cachedCh,
+                transportLabel: "Bilinmiyor",
+                isBluetooth: false,
+                hardwareGainScalar: nil,
+                voiceProcessingActive: vpActive
+            )
+        }
+
+        var nameUnmanaged: Unmanaged<CFString>?
+        var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var nameAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceNameCFString,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let deviceName: String
+        let nameStatus = withUnsafeMutablePointer(to: &nameUnmanaged) { ptr in
+            AudioObjectGetPropertyData(deviceID, &nameAddr, 0, nil, &nameSize, ptr)
+        }
+        if nameStatus == noErr,
+           let resolvedName = nameUnmanaged?.takeRetainedValue() as String? {
+            deviceName = resolvedName
+        } else {
+            deviceName = "Sistem Mikrofonu"
+        }
+
+        var sr: Float64 = cachedSR
+        var srSize = UInt32(MemoryLayout<Float64>.size)
+        var srAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectGetPropertyData(deviceID, &srAddr, 0, nil, &srSize, &sr)
+
+        var transportType: UInt32 = 0
+        var transportSize = UInt32(MemoryLayout<UInt32>.size)
+        var transportAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectGetPropertyData(deviceID, &transportAddr, 0, nil, &transportSize, &transportType)
+        let isBT = transportType == kAudioDeviceTransportTypeBluetooth
+            || transportType == kAudioDeviceTransportTypeBluetoothLE
+        let transportLabel: String
+        switch transportType {
+        case kAudioDeviceTransportTypeBuiltIn: transportLabel = "Dahili"
+        case kAudioDeviceTransportTypeUSB: transportLabel = "USB"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: transportLabel = "Bluetooth"
+        default: transportLabel = "Ses Aygıtı"
+        }
+
+        var hwGain: Float?
+        for element in [UInt32(kAudioObjectPropertyElementMain), 1, 2] {
+            var gainVal: Float32 = 0
+            var gainSize = UInt32(MemoryLayout<Float32>.size)
+            var gainAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: element
+            )
+            if AudioObjectHasProperty(deviceID, &gainAddr),
+               AudioObjectGetPropertyData(deviceID, &gainAddr, 0, nil, &gainSize, &gainVal) == noErr {
+                hwGain = gainVal
+                break
+            }
+        }
+
+        return InputHardwareInfo(
+            deviceID: deviceID,
+            name: deviceName,
+            sampleRate: sr,
+            channelCount: max(1, cachedCh),
+            transportLabel: transportLabel,
+            isBluetooth: isBT,
+            hardwareGainScalar: hwGain,
+            voiceProcessingActive: vpActive
+        )
+    }
+
+    @discardableResult
+    public func setDefaultInputHardwareGain(_ scalar: Float) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        ) == noErr, deviceID != kAudioObjectUnknown else {
+            return false
+        }
+
+        var clamped = Float32(max(0.05, min(1.0, scalar)))
+        let gainSize = UInt32(MemoryLayout<Float32>.size)
+        var anySet = false
+        for element in [UInt32(kAudioObjectPropertyElementMain), 1, 2] {
+            var gainAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: element
+            )
+            var isSettable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &gainAddr),
+               AudioObjectIsPropertySettable(deviceID, &gainAddr, &isSettable) == noErr,
+               isSettable.boolValue {
+                if AudioObjectSetPropertyData(deviceID, &gainAddr, 0, nil, gainSize, &clamped) == noErr {
+                    anySet = true
+                }
+            }
+        }
+        return anySet
+    }
+
     private static func isDefaultInputBluetooth() -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
@@ -414,6 +566,7 @@ public class AudioRecorder: NSObject {
         audioConverter = nil
         conversionBuffer = nil
         preparedHardwareFormat = nil
+        voiceProcessingActive = false
         lock.unlock()
 
         stopEngine(oldEngine, removeTap: hadTap)
@@ -511,11 +664,17 @@ public class AudioRecorder: NSObject {
 
     /// Çağıran `lock` sahibi olmalıdır.
     private func preparePipelineLocked() -> Bool {
+        let dspMode = Self.isRunningTests
+            ? MicrophoneProcessingMode.raw
+            : MicrophoneProcessingMode.resolve(ConfigManager.shared.config.microphone_processing_mode)
+        let wantVP = !Self.isRunningTests && (dspMode == .appleVoiceProcessing)
+
         if let engine = audioEngine,
            let preparedFormat = preparedHardwareFormat,
            audioConverter != nil,
            conversionBuffer != nil,
-           inputTapInstalled {
+           inputTapInstalled,
+           voiceProcessingActive == wantVP {
             let currentFormat = engine.inputNode.outputFormat(forBus: 0)
             if currentFormat.sampleRate > 0,
                currentFormat.channelCount > 0,
@@ -534,21 +693,55 @@ public class AudioRecorder: NSObject {
         audioConverter = nil
         conversionBuffer = nil
         preparedHardwareFormat = nil
+        voiceProcessingActive = false
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
-        let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0 && hwFormat.channelCount > 0 else {
-            print("[Hata] Geçersiz mikrofon ses formatı: \(hwFormat)")
-            return false
+
+        var vpActive = false
+        if wantVP {
+            do {
+                try inputNode.setVoiceProcessingEnabled(true)
+                inputNode.isVoiceProcessingAGCEnabled = true
+                if #available(macOS 14.0, *) {
+                    inputNode.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                        enableAdvancedDucking: false,
+                        duckingLevel: .min
+                    )
+                }
+                vpActive = true
+            } catch {
+                vpActive = false
+                print("[AudioRecorder] ℹ️ Apple Voice Processing etkinleştirilemedi, standart moda geçiliyor: \(error.localizedDescription)")
+            }
         }
-        guard let converter = AVAudioConverter(from: hwFormat, to: targetFormat) else {
-            print("[Hata] Ses dönüştürücü oluşturulamadı: \(hwFormat) -> \(targetFormat)")
+
+        let hwBusFormat = inputNode.outputFormat(forBus: 0)
+        guard hwBusFormat.sampleRate > 0 && hwBusFormat.channelCount > 0 else {
+            print("[Hata] Geçersiz mikrofon ses formatı: \(hwBusFormat)")
             return false
         }
 
+        // installTap formatı mutlaka inputNode.outputFormat(forBus: 0) kanal sayısıyla
+        // eşleşmelidir; aksi halde AVAudioEngine Objective-C istisnası fırlatır.
+        // VoiceProcessingIO çok kanallı format döndürdüğünde birincil ses kanalı (0)
+        // AVAudioConverter.channelMap üzerinden temizce çıkarılır.
+        let tapFormat = hwBusFormat
+
+        guard let converter = AVAudioConverter(from: tapFormat, to: targetFormat) else {
+            print("[Hata] Ses dönüştürücü oluşturulamadı: \(tapFormat) -> \(targetFormat)")
+            return false
+        }
+        if vpActive && tapFormat.channelCount > 1 {
+            converter.channelMap = [0]
+        }
+        converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+        converter.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Normal
+        highPassFilter.configure(sampleRate: tapFormat.sampleRate, cutoffHz: 80.0)
+
+        let tapBufferSize: AVAudioFrameCount = 2048
         let outputFrameCapacity = AVAudioFrameCount(
-            max(4096, Int(ceil(2048.0 * targetFormat.sampleRate / hwFormat.sampleRate)) + 512)
+            max(4096, Int(ceil(Double(tapBufferSize) * targetFormat.sampleRate / tapFormat.sampleRate)) + 512)
         )
         guard let outputBuffer = AVAudioPCMBuffer(
             pcmFormat: targetFormat,
@@ -561,9 +754,10 @@ public class AudioRecorder: NSObject {
         audioEngine = engine
         audioConverter = converter
         conversionBuffer = outputBuffer
-        preparedHardwareFormat = hwFormat
+        preparedHardwareFormat = tapFormat
+        voiceProcessingActive = vpActive
 
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: hwFormat) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: tapBufferSize, format: tapFormat) { [weak self] buffer, _ in
             self?.processInputBuffer(buffer)
         }
         inputTapInstalled = true
@@ -583,6 +777,8 @@ public class AudioRecorder: NSObject {
         let generation = deliveryGeneration
         let callbackGroup = activeTapCallbacks
         let boostEnabled = processingModeForRecording == .realtimeBoost
+        let applyHighPass = highPassEnabledForRecording
+        let vpActive = voiceProcessingActive
         let firstAudioCallback = firstAudioBufferCallback
         firstAudioBufferCallback = nil
         callbackGroup.enter()
@@ -596,6 +792,27 @@ public class AudioRecorder: NSObject {
         guard let converter = audioConverter, let outputBuffer = conversionBuffer else {
             converterLock.unlock()
             return
+        }
+
+        if applyHighPass, let floatData = buffer.floatChannelData, buffer.frameLength > 0 {
+            let frameCount = Int(buffer.frameLength)
+            let channelCount = Int(buffer.format.channelCount)
+            if vpActive || channelCount <= 1 {
+                highPassFilter.processInPlace(floatData[0], count: frameCount, channel: 0, stride: 1)
+            } else if buffer.format.isInterleaved {
+                for ch in 0..<channelCount {
+                    highPassFilter.processInPlace(
+                        floatData[0].advanced(by: ch),
+                        count: frameCount,
+                        channel: ch,
+                        stride: channelCount
+                    )
+                }
+            } else {
+                for ch in 0..<channelCount {
+                    highPassFilter.processInPlace(floatData[ch], count: frameCount, channel: ch, stride: 1)
+                }
+            }
         }
 
         let metrics = calculatePowerAndPeak(buffer: buffer)
@@ -755,6 +972,11 @@ public class AudioRecorder: NSObject {
         activeTapCallbacks = DispatchGroup()
         deliveryGeneration &+= 1
         cancelledDeliveryGeneration = nil
+        let dspMode = Self.isRunningTests
+            ? MicrophoneProcessingMode.raw
+            : MicrophoneProcessingMode.resolve(ConfigManager.shared.config.microphone_processing_mode)
+        highPassEnabledForRecording = (dspMode != .raw) && ConfigManager.shared.config.enable_high_pass_filter
+        highPassFilter.reset()
         MicrophoneBoostProcessor.shared.reset()
 
         converterLock.lock()
@@ -772,7 +994,7 @@ public class AudioRecorder: NSObject {
             }
             startStallWatchdogLocked()
             let mode = hotLingerReuse ? "hot-linger" : (reusedWarmPipeline ? "warm" : "cold")
-            print("[AudioRecorder] ✅ Mikrofon başarıyla aktif edildi [\(mode)] (Örnekleme: \(hwFormat.sampleRate)Hz, Kanal: \(hwFormat.channelCount)).")
+            print("[AudioRecorder] ✅ Mikrofon aktif [\(mode)] (\(Int(hwFormat.sampleRate))Hz, ch=\(hwFormat.channelCount), AppleVP=\(voiceProcessingActive ? "ON" : "OFF"), HPF80=\(highPassEnabledForRecording ? "ON" : "OFF")).")
             return true
         } catch {
             recordingState = false
@@ -849,7 +1071,7 @@ public class AudioRecorder: NSObject {
             at: ProcessInfo.processInfo.systemUptime,
             isBluetoothRoute: Self.isDefaultInputBluetooth()
         )
-        let shouldLingerEngine = lingerWindow != nil && (audioEngine?.isRunning == true)
+        let shouldLingerEngine = !voiceProcessingActive && lingerWindow != nil && (audioEngine?.isRunning == true)
         isLingering = shouldLingerEngine
         let engine = audioEngine
         let callbackGroup = activeTapCallbacks
@@ -982,6 +1204,7 @@ public class AudioRecorder: NSObject {
             audioConverter = nil
             conversionBuffer = nil
             preparedHardwareFormat = nil
+            voiceProcessingActive = false
             inputTapInstalled = false
             chunkCallback = nil
             firstAudioBufferCallback = nil
@@ -1013,6 +1236,7 @@ public class AudioRecorder: NSObject {
         audioConverter = nil
         conversionBuffer = nil
         preparedHardwareFormat = nil
+        voiceProcessingActive = false
         chunkCallback = nil
         firstAudioBufferCallback = nil
         accumulatedPCM = Data()

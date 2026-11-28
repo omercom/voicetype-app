@@ -1210,7 +1210,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         SoundManager.shared.playStart()
         HapticManager.shared.playStart()
         BackgroundAudioController.shared.handleDictationStarted(config: config)
-        if config.mute_system_audio {
+        if config.mute_system_audio && config.background_audio_mode.lowercased() != "ducking" {
             SystemAudioManager.shared.muteForDictation(delay: 0.15)
         }
 

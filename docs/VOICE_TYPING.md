@@ -129,12 +129,13 @@ Mikrofon testleri `VOICETYPE_TEST_MICROPHONE=1` ile, sabit metin kullanan canlı
   - `TranscriptionProviderRegistry.swift`: Bildirimsel yetenekler (`TranscriptionCapabilities`), sağlayıcı tanımları ve merkezi eşleme.
   - `PromptTemplate.swift`: Güvenlik bütçeli (50 değişken, 8000 kr/değer, 32000 kr toplam) şablon yer tutucu motoru.
   - `PermissionManager.swift`: `AVCaptureDevice` mikrofon ve `AXIsProcessTrusted` erişilebilirlik denetimi ve sistem tercihleri bağlantıları.
-  - `AudioRecorder.swift`: `AVFoundation` ile 16kHz mono WAV ses kaydı, ham sessizlik kontrolü ve sağlayıcıya göre tek geçişli ses hazırlığı.
+  - `AudioRecorder.swift`: `AVFoundation` ile 16kHz mono WAV ses kaydı, yüksek kaliteli `AVAudioConverter` örnekleme, isteğe bağlı Apple Voice Processing / Ham mod ve sağlayıcıya göre tek geçişli ses hazırlığı.
+  - `SpeechInputConditioner.swift`: Sıfır gecikmeli 2. dereceden 80 Hz Butterworth high-pass filtresi (`VoiceHighPassFilter`, çok kanallı güvenli), CoreAudio giriş donanım/kazanç okuma (`InputHardwareInfo`) ve `MicrophoneProcessingMode`.
   - `UtteranceClarityEnhancer.swift`: RMPN netlik raporu, bounded statik kazanç/soft limiter ve batch sağlayıcı işlem planı.
   - `Transcriber.swift`: Saf Swift `URLSession`/WebSocket ile Apple Speech, Groq, Gemini ve AssemblyAI istemcisi, paylaşımlı `CustomVocabularyParser`.
   - `AppleSpeechAnalyzerEngine.swift`: macOS 26+ Apple Silicon ANE `SpeechAnalyzer` (`SpeechTranscriber` / `DictationTranscriber`) çevrimdışı canlı akış, WAV deşifre ve `AssetInventory` dil paketi yönetimi.
   - `AppleLocalTranslationEngine.swift`: macOS 26+ `Translation.framework` (`TranslationSession`) cihaz içi çevrimdışı çeviri ve dil paketi kurulum yardımcısı.
-  - `AudioDuckingService.swift`: macOS CoreAudio yerel `AudioDeviceDuck` (`-13.5 dB` yumuşak rampa) ve desibel tabanlı arka plan sesi kısma servisi.
+  - `AudioDuckingService.swift`: macOS CoreAudio yerel `AudioDeviceDuck` (doğrusal `-13.5 dB` yumuşak rampa) ve arka plan sesi kısma servisi.
   - `HallucinationFilter.swift`: Sessizlikte oluşabilen Whisper altyazı ve kapanış jeneriği halüsinasyonlarını temizleyen filtre.
   - `RecordingStopLatencyTrace.swift`: Tuş bırakma ile yapıştırma arasındaki her aşamayı milisaniye bazında izleyen gecikme ölçüm katmanı.
   - `AssemblyAIDictation.swift`: Dictation multipart protokolü, WAV doğrulama, `stt_prompt`/keyterms ve yanıt fallback'i.

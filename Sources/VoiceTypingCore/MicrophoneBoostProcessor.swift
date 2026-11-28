@@ -37,7 +37,7 @@ public final class MicrophoneBoostProcessor: @unchecked Sendable {
     private static let gainReleaseTime: Float = 0.45
     private static let silenceGainReleaseTime: Float = 0.18
     private static let limiterKnee: Float = 0.80
-    private static let limiterCeiling: Float = 0.98
+    private static let limiterCeiling: Float = 0.975
 
     private let lock = NSLock()
 
@@ -130,12 +130,8 @@ public final class MicrophoneBoostProcessor: @unchecked Sendable {
         updateInterpolatedGainLocked()
 
         var output = input
-        let magnitude = abs(input)
         if currentGain > 1.001 {
-            var appliedGain = min(currentGain, activeGainCeiling)
-            if magnitude > 0 {
-                appliedGain = min(appliedGain, max(Self.minimumGain, Self.peakCeiling / magnitude))
-            }
+            let appliedGain = min(currentGain, activeGainCeiling)
             output = Self.softLimited(input * appliedGain)
         }
 

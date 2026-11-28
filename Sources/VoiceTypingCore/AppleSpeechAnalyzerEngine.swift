@@ -623,7 +623,10 @@ public final class LiveAppleSpeechAnalyzerSession: NSObject, LiveStreamSession, 
         if chosenFormat == sourceFormat {
             audioConverter = nil
         } else {
-            audioConverter = AVAudioConverter(from: sourceFormat, to: chosenFormat)
+            let conv = AVAudioConverter(from: sourceFormat, to: chosenFormat)
+            conv?.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+            conv?.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Normal
+            audioConverter = conv
         }
 
         var streamContinuation: AsyncStream<AnalyzerInput>.Continuation!
