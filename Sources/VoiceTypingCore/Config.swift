@@ -149,6 +149,9 @@ public struct AppConfig: Codable {
     public var mouse_trigger_button: Int // 0=kapalı, 3=Mouse 4, 4=Mouse 5
     public var microphone_processing_mode: String // "auto", "apple_voice_processing", "raw"
     public var enable_high_pass_filter: Bool // 80 Hz alt-ses/uğultu filtresi
+    public var enable_neural_denoiser: Bool // GTCRN gerçek zamanlı CoreML gürültü temizleyici (Standart mod)
+    public var enable_neural_vad: Bool // Silero VAD v6 gerçek zamanlı CoreML insan sesi algılama
+    public var enable_pre_roll_buffer: Bool // Sıcak bekleme sırasında 250 ms ön-tampon (ilk hece koruması)
 
     public static let defaultGeminiSystemPrompt = "Sen profesyonel bir ses deşifre asistanısın. Kullanıcının konuşmasını dinle ve doğrudan yazıya dök. Asla selamlama, özet, onaylama ('Tabii ki', 'Anladım' gibi) veya fazladan yorum ekleme; sadece konuşulan metni temiz, doğru imla ve akıcı bir dille yaz."
 
@@ -202,7 +205,10 @@ public struct AppConfig: Codable {
         enable_caps_lock_dictation: false,
         mouse_trigger_button: 0,
         microphone_processing_mode: "auto",
-        enable_high_pass_filter: true
+        enable_high_pass_filter: true,
+        enable_neural_denoiser: true,
+        enable_neural_vad: true,
+        enable_pre_roll_buffer: true
     )
 
     enum CodingKeys: String, CodingKey {
@@ -220,6 +226,7 @@ public struct AppConfig: Codable {
         case enable_translation, translation_target_language, translation_provider
         case keep_microphone_warm_seconds, enable_caps_lock_dictation, mouse_trigger_button
         case microphone_processing_mode, enable_high_pass_filter
+        case enable_neural_denoiser, enable_neural_vad, enable_pre_roll_buffer
     }
 
     public init(
@@ -272,7 +279,10 @@ public struct AppConfig: Codable {
         enable_caps_lock_dictation: Bool = false,
         mouse_trigger_button: Int = 0,
         microphone_processing_mode: String = "auto",
-        enable_high_pass_filter: Bool = true
+        enable_high_pass_filter: Bool = true,
+        enable_neural_denoiser: Bool = true,
+        enable_neural_vad: Bool = true,
+        enable_pre_roll_buffer: Bool = true
     ) {
         self.provider = provider
         self.groq_api_key = groq_api_key
@@ -324,6 +334,9 @@ public struct AppConfig: Codable {
         self.mouse_trigger_button = mouse_trigger_button
         self.microphone_processing_mode = microphone_processing_mode
         self.enable_high_pass_filter = enable_high_pass_filter
+        self.enable_neural_denoiser = enable_neural_denoiser
+        self.enable_neural_vad = enable_neural_vad
+        self.enable_pre_roll_buffer = enable_pre_roll_buffer
     }
 
     public init(from decoder: Decoder) throws {
@@ -378,6 +391,9 @@ public struct AppConfig: Codable {
         mouse_trigger_button = try container.decodeIfPresent(Int.self, forKey: .mouse_trigger_button) ?? 0
         microphone_processing_mode = try container.decodeIfPresent(String.self, forKey: .microphone_processing_mode) ?? "auto"
         enable_high_pass_filter = try container.decodeIfPresent(Bool.self, forKey: .enable_high_pass_filter) ?? true
+        enable_neural_denoiser = try container.decodeIfPresent(Bool.self, forKey: .enable_neural_denoiser) ?? true
+        enable_neural_vad = try container.decodeIfPresent(Bool.self, forKey: .enable_neural_vad) ?? true
+        enable_pre_roll_buffer = try container.decodeIfPresent(Bool.self, forKey: .enable_pre_roll_buffer) ?? true
     }
 
     public static func parseVoiceSnippets(from text: String) -> [String: String] {

@@ -58,6 +58,12 @@ public struct SpeechGate {
     private static let calibrationEarlySpeechMarginDB: Float = 10.0
     private static let maxCalibrationSamples = 64
 
+    /// Sinirsel VAD (Silero VAD) çift eşikli (hysteresis) olasılık sınırları.
+    public static let defaultNeuralEnterThreshold: Float = 0.45
+    public static let defaultNeuralStayThreshold: Float = 0.25
+    /// Sinirsel VAD aktifken dijital sıfır/tam sessizlik koruması (dBFS).
+    private static let neuralMinimumEnergyDB: Float = -85.0
+
     /// Gürültü tabanı EMA katsayıları (yalnızca konuşma sayılmayan karelerde).
     private static let noiseFloorAttack: Float = 0.02
     private static let noiseFloorRelease: Float = 0.35
@@ -68,6 +74,8 @@ public struct SpeechGate {
     public let silenceHoldSeconds: TimeInterval
     public let maxSegmentSeconds: TimeInterval
     public let calibrationSeconds: TimeInterval
+    public let neuralEnterThreshold: Float
+    public let neuralStayThreshold: Float
 
     public private(set) var state: SpeechGateState = .silent
     /// Konuşmanın başladığı an (segment başı), yoksa nil.
@@ -76,6 +84,8 @@ public struct SpeechGate {
     public private(set) var speechEndedAt: TimeInterval?
     /// Adaptif gürültü tabanı (dBFS).
     public private(set) var noiseFloorDB: Float
+    /// Son gözlenen sinirsel VAD konuşma olasılığı (`[0, 1]`), yoksa nil.
+    public private(set) var lastSpeechProbability: Float?
 
     private var lastUpdateAt: TimeInterval?
     /// Kayıt oturumunun başlangıcı (kalibrasyon penceresi için).
@@ -91,7 +101,9 @@ public struct SpeechGate {
         silenceHoldSeconds: TimeInterval = SpeechGate.defaultSilenceHoldSeconds,
         maxSegmentSeconds: TimeInterval = SpeechGate.defaultMaxSegmentSeconds,
         calibrationSeconds: TimeInterval = SpeechGate.defaultCalibrationSeconds,
-        initialNoiseFloorDB: Float = -70.0
+        initialNoiseFloorDB: Float = -70.0,
+        neuralEnterThreshold: Float = SpeechGate.defaultNeuralEnterThreshold,
+        neuralStayThreshold: Float = SpeechGate.defaultNeuralStayThreshold
     ) {
         self.gateFloorDB = gateFloorDB
         self.stayRatio = stayRatio
@@ -100,6 +112,8 @@ public struct SpeechGate {
         self.maxSegmentSeconds = maxSegmentSeconds
         self.calibrationSeconds = calibrationSeconds
         self.noiseFloorDB = initialNoiseFloorDB
+        self.neuralEnterThreshold = min(0.95, max(0.05, neuralEnterThreshold))
+        self.neuralStayThreshold = min(self.neuralEnterThreshold, max(0.01, neuralStayThreshold))
     }
 
     // MARK: - Eşikler
@@ -129,18 +143,21 @@ public struct SpeechGate {
 
     // MARK: - Güncelleme
 
-    /// Kapıyı yeni bir güç örneğiyle ilerletir ve güncel durumu döner.
+    /// Kapıyı yeni bir güç (ve varsa sinirsel VAD olasılığı) örneğiyle ilerletir ve güncel durumu döner.
     ///
     /// - Parameters:
     ///   - powerDB: Anlık mikrofon gücü, dBFS (ör. -160…0). NaN/∞ güvenli:
     ///     sessizlik olarak değerlendirilir.
     ///   - now: Monoton saat okuması (saniye).
     ///   - isRecording: Kayıt aktif değilse kapı sıfırlanır.
+    ///   - speechProbability: Opsiyonel Silero VAD konuşma olasılığı `[0, 1]`.
+    ///     `nil` verildiğinde saf akustik çift eşikli mod birebir korunur.
     @discardableResult
     public mutating func update(
         powerDB: Float,
         now: TimeInterval,
-        isRecording: Bool = true
+        isRecording: Bool = true,
+        speechProbability: Float? = nil
     ) -> SpeechGateState {
         guard isRecording else {
             reset()
@@ -148,30 +165,43 @@ public struct SpeechGate {
         }
 
         let power = powerDB.isFinite ? powerDB : -160.0
+        let neuralProb: Float? = speechProbability.flatMap { $0.isFinite ? min(1.0, max(0.0, $0)) : nil }
+        lastSpeechProbability = neuralProb
         lastUpdateAt = now
         if sessionStartedAt == nil { sessionStartedAt = now }
+
+        let isNeuralEnter = neuralProb.map { $0 >= neuralEnterThreshold && power >= Self.neuralMinimumEnergyDB }
+        let isNeuralStay = neuralProb.map { $0 >= neuralStayThreshold && power >= Self.neuralMinimumEnergyDB }
 
         // Kalibrasyon: kaydın ilk anlarında ortam gürültüsünün alt yüzdeliğini öğren.
         // Konuşma hemen başlarsa veya heceler arasında kısa duraklama varsa
         // yüksek konuşma kareleri tabana eklenmez ve kapı kilitlenmez.
         if !calibrationCompleted {
             if let started = sessionStartedAt, now - started < calibrationSeconds {
-                if !calibrationSamples.isEmpty {
+                let earlySpeechDetected: Bool
+                if let isNeuralEnter {
+                    earlySpeechDetected = isNeuralEnter
+                } else if !calibrationSamples.isEmpty {
                     let earlyThreshold = max(enterThresholdDB, noiseFloorDB + Self.calibrationEarlySpeechMarginDB)
-                    if power >= earlyThreshold {
-                        if speechStartedAt == nil {
-                            speechStartedAt = now
-                        } else if now - (speechStartedAt ?? now) >= minSpeechSeconds {
-                            state = .speech
-                            speechEndedAt = nil
-                            calibrationCompleted = true
-                            calibrationSamples.removeAll(keepingCapacity: false)
-                        }
-                        return state
-                    } else {
-                        speechStartedAt = nil
-                    }
+                    earlySpeechDetected = power >= earlyThreshold
+                } else {
+                    earlySpeechDetected = false
                 }
+
+                if earlySpeechDetected {
+                    if speechStartedAt == nil {
+                        speechStartedAt = now
+                    } else if now - (speechStartedAt ?? now) >= minSpeechSeconds {
+                        state = .speech
+                        speechEndedAt = nil
+                        calibrationCompleted = true
+                        calibrationSamples.removeAll(keepingCapacity: false)
+                    }
+                    return state
+                } else {
+                    speechStartedAt = nil
+                }
+
                 if calibrationSamples.count < Self.maxCalibrationSamples {
                     calibrationSamples.append(power)
                 }
@@ -184,7 +214,8 @@ public struct SpeechGate {
 
         switch state {
         case .silent:
-            if power >= enterThresholdDB {
+            let shouldEnter = isNeuralEnter ?? (power >= enterThresholdDB)
+            if shouldEnter {
                 // Aday konuşma: minSpeechSeconds dolmadan "speech" demeyiz,
                 // böylece tek karelik sıçramalar konuşma sayılmaz.
                 // Aday konuşma kareleri gürültü tabanına karıştırılmaz.
@@ -202,6 +233,7 @@ public struct SpeechGate {
 
         case .speech, .holding:
             let elapsed = speechStartedAt.map { now - $0 } ?? 0
+            let shouldStay = isNeuralStay ?? (power >= stayThresholdDB)
 
             // Kesintisiz konuşmada segmenti zorla kapat (maxSegmentSeconds).
             // Bu kontrol ÖNCE yapılmalı: aksi halde hiç susmayan bir konuşmacı
@@ -211,7 +243,7 @@ public struct SpeechGate {
                 closeSegment(at: now)
                 // Konuşma hâlâ sürüyorsa hemen yeni bir segment aç; böylece
                 // cümlenin kalanı kaybolmaz, yalnızca segment bölünür.
-                if power >= stayThresholdDB {
+                if shouldStay {
                     speechStartedAt = now
                     speechEndedAt = nil
                     state = .speech
@@ -219,7 +251,7 @@ public struct SpeechGate {
                 return state
             }
 
-            if power >= stayThresholdDB {
+            if shouldStay {
                 // Sürdürme eşiğinin üstünde: konuşma devam ediyor.
                 state = .speech
                 speechEndedAt = nil
@@ -260,6 +292,7 @@ public struct SpeechGate {
         state = .silent
         speechStartedAt = nil
         speechEndedAt = nil
+        lastSpeechProbability = nil
         lastUpdateAt = nil
         sessionStartedAt = nil
         calibrationSamples.removeAll(keepingCapacity: false)
@@ -281,11 +314,16 @@ public struct SpeechGate {
         state != .silent
     }
 
-    /// Tuş bırakıldığında (post-roll) hâlâ aktif konuşma enerjisi olup olmadığını
-    /// adaptif eşiklerle değerlendirir. `.holding` aktif konuşma sayılmaz; böylece
-    /// `silenceHoldSeconds` ile `ReleaseTailPolicy.quietSettle` üst üste binmez.
-    public func isActivelySpeaking(powerDB: Float) -> Bool {
+    /// Tuş bırakıldığında (post-roll) hâlâ aktif konuşma olup olmadığını
+    /// sinirsel VAD olasılığı (varsa) ve adaptif konuşma kapısıyla değerlendirir.
+    /// `.holding` aktif konuşma sayılmaz; böylece `silenceHoldSeconds` ile
+    /// `ReleaseTailPolicy.quietSettle` üst üste binmez.
+    public func isActivelySpeaking(powerDB: Float, speechProbability: Float? = nil) -> Bool {
         if state == .speech { return true }
+        let power = powerDB.isFinite ? powerDB : -160.0
+        if let prob = speechProbability ?? lastSpeechProbability, prob.isFinite {
+            return prob >= neuralEnterThreshold && power >= Self.neuralMinimumEnergyDB
+        }
         guard powerDB.isFinite else { return false }
         return powerDB >= enterThresholdDB
     }

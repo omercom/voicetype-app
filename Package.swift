@@ -17,7 +17,8 @@ let package = Package(
             dependencies: [],
             path: "Sources/VoiceTypingCore",
             resources: [
-                .process("Resources")
+                .process("Resources"),
+                .copy("MLModels")
             ]
         ),
         .executableTarget(

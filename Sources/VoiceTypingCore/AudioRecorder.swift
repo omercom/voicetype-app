@@ -14,6 +14,13 @@ public class AudioRecorder: NSObject {
     private var voiceProcessingActive = false
     private var highPassEnabledForRecording = true
     private let highPassFilter = VoiceHighPassFilter(sampleRate: 48_000.0, cutoffHz: 80.0)
+    private var preRollBuffer = PreRollRingBuffer(durationSeconds: PreRollRingBuffer.defaultDurationSeconds, sampleRate: 16_000)
+    private var preRollEnabledForLinger = true
+    private var neuralDenoiser: StreamingNeuralDenoiser?
+    private var neuralVAD: NeuralSpeechVAD?
+    private var neuralModelsLoaded = false
+    private var neuralDenoiserEnabledForRecording = false
+    private var neuralVADEnabledForRecording = false
     private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
 
     private var startTime: CFAbsoluteTime = 0
@@ -42,6 +49,7 @@ public class AudioRecorder: NSObject {
     private var accumulatedPCMOffset = 0
     private var bufferedPCMData: Data = Data()
     private var currentPower: Float = -160.0
+    private var currentSpeechProbability: Float? = nil
     private var processingModeForRecording: RecordingAudioProcessingMode = .none
     private var hasDeliveredInitialStreamingChunk = false
     private var warmupGeneration: UInt64 = 0
@@ -515,9 +523,14 @@ public class AudioRecorder: NSObject {
         }
         isLingering = false
         let engine = audioEngine
+        let callbackGroup = activeTapCallbacks
         lock.unlock()
 
         stopEngine(engine, removeTap: false)
+        callbackGroup.wait()
+        converterLock.lock()
+        preRollBuffer.reset()
+        converterLock.unlock()
         warm()
     }
 
@@ -627,9 +640,21 @@ public class AudioRecorder: NSObject {
 
     // MARK: - Kayıt Başlatma & Sıfır Gecikmeli Uyanma (Instant Warm Start)
 
+    /// CoreML ses modellerini (Silero VAD v6 + GTCRN Denoiser) bir kez belleğe yükler.
+    /// Arka planda `warm()` sırasında çağrıldığı için kısayola basıldığında sıfır yükleme gecikmesi sağlar.
+    private func prewarmNeuralModelsIfNeeded() {
+        guard !Self.isRunningTests else { return }
+        converterLock.lock()
+        defer { converterLock.unlock() }
+        guard !neuralModelsLoaded else { return }
+        neuralVAD = NeuralSpeechVAD.loadBundled()
+        neuralDenoiser = StreamingNeuralDenoiser.loadBundled()
+        neuralModelsLoaded = true
+    }
+
     /// CoreAudio graph'ını mikrofonu çalıştırmadan hazırlar. `engine.start()`
     /// çağrılmadığı için boşta mikrofon kullanılmaz; yalnız allocation, format,
-    /// converter ve tap kurulumu kayıt hot path'inden çıkarılır.
+    /// converter, CoreML model yüklemesi ve tap kurulumu kayıt hot path'inden çıkarılır.
     public func warm() {
         lock.lock()
         let generation = warmupGeneration
@@ -637,6 +662,7 @@ public class AudioRecorder: NSObject {
 
         warmupQueue.async { [weak self] in
             guard let self else { return }
+            self.prewarmNeuralModelsIfNeeded()
             self.lock.lock()
             guard self.warmupGeneration == generation,
                   !self.recordingState,
@@ -767,18 +793,40 @@ public class AudioRecorder: NSObject {
 
     private func processInputBuffer(_ buffer: AVAudioPCMBuffer) {
         // Stop ile callback'in başlangıcı arasında yarış olursa yalnız callback'e
-        // girmiş oturum DispatchGroup'a katılır; warm graph boşta veriyi işlemez.
+        // girmiş oturum DispatchGroup'a katılır; sıcak bekleme (linger) sırasında
+        // yalnızca ön-tampon (pre-roll) doldurulur, ML modelleri boşta çalıştırılmaz.
         lock.lock()
-        guard recordingState else {
+        let isActiveRecording = recordingState
+        let isLingerPreRoll = !isActiveRecording && isLingering && preRollEnabledForLinger
+        guard isActiveRecording || isLingerPreRoll else {
             lock.unlock()
             return
         }
-        lastAudioBufferAt = ProcessInfo.processInfo.systemUptime
-        let generation = deliveryGeneration
         let callbackGroup = activeTapCallbacks
-        let boostEnabled = processingModeForRecording == .realtimeBoost
         let applyHighPass = highPassEnabledForRecording
         let vpActive = voiceProcessingActive
+
+        if isLingerPreRoll {
+            callbackGroup.enter()
+            lock.unlock()
+            defer { callbackGroup.leave() }
+
+            converterLock.lock()
+            if let converter = audioConverter, let outputBuffer = conversionBuffer {
+                applyHighPassIfNeeded(to: buffer, enabled: applyHighPass, voiceProcessingActive: vpActive)
+                if let rawChunk = convertBufferToPCM16(buffer: buffer, converter: converter, outputBuffer: outputBuffer).chunk {
+                    preRollBuffer.append(pcm16Data: rawChunk)
+                }
+            }
+            converterLock.unlock()
+            return
+        }
+
+        lastAudioBufferAt = ProcessInfo.processInfo.systemUptime
+        let generation = deliveryGeneration
+        let boostEnabled = processingModeForRecording == .realtimeBoost
+        let denoiserEnabled = neuralDenoiserEnabledForRecording
+        let vadEnabled = neuralVADEnabledForRecording
         let firstAudioCallback = firstAudioBufferCallback
         firstAudioBufferCallback = nil
         callbackGroup.enter()
@@ -794,56 +842,13 @@ public class AudioRecorder: NSObject {
             return
         }
 
-        if applyHighPass, let floatData = buffer.floatChannelData, buffer.frameLength > 0 {
-            let frameCount = Int(buffer.frameLength)
-            let channelCount = Int(buffer.format.channelCount)
-            if vpActive || channelCount <= 1 {
-                highPassFilter.processInPlace(floatData[0], count: frameCount, channel: 0, stride: 1)
-            } else if buffer.format.isInterleaved {
-                for ch in 0..<channelCount {
-                    highPassFilter.processInPlace(
-                        floatData[0].advanced(by: ch),
-                        count: frameCount,
-                        channel: ch,
-                        stride: channelCount
-                    )
-                }
-            } else {
-                for ch in 0..<channelCount {
-                    highPassFilter.processInPlace(floatData[ch], count: frameCount, channel: ch, stride: 1)
-                }
-            }
-        }
+        applyHighPassIfNeeded(to: buffer, enabled: applyHighPass, voiceProcessingActive: vpActive)
 
         let metrics = calculatePowerAndPeak(buffer: buffer)
         let calculatedPower = metrics.powerDB
         let maxAbsSample = metrics.maxAbs
-        outputBuffer.frameLength = 0
-        var error: NSError?
-        var haveData = true
-        let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
-            if haveData {
-                haveData = false
-                outStatus.pointee = .haveData
-                return buffer
-            }
-            outStatus.pointee = .noDataNow
-            return nil
-        }
-
-        let status = converter.convert(to: outputBuffer, error: &error, withInputFrom: inputBlock)
-        let frameLength = outputBuffer.frameLength
-        let rawChunk: Data?
-        if (status == .haveData || status == .inputRanDry),
-           frameLength > 0,
-           let channelData = outputBuffer.int16ChannelData {
-            rawChunk = Data(
-                bytes: channelData[0],
-                count: Int(frameLength) * MemoryLayout<Int16>.size
-            )
-        } else {
-            rawChunk = nil
-        }
+        let conversion = convertBufferToPCM16(buffer: buffer, converter: converter, outputBuffer: outputBuffer)
+        let rawChunk = conversion.chunk
 
         var readyChunks: [Data]? = nil
         var localCallback: ((Data) -> Void)? = nil
@@ -852,48 +857,74 @@ public class AudioRecorder: NSObject {
         let nowUptime = ProcessInfo.processInfo.systemUptime
         let bufferDuration = Double(buffer.frameLength) / max(1.0, buffer.format.sampleRate)
 
-        if status == .error || error != nil {
+        if conversion.hadError {
             lock.lock()
             overloadBurst = overloadTracker.record(at: nowUptime)
             lock.unlock()
         }
 
         if let rawChunk {
-            let chunk = boostEnabled
-                ? MicrophoneBoostProcessor.shared.processPCM16Data(rawChunk, enabled: true)
-                : rawChunk
+            // 1. GTCRN sinirsel gürültü temizleme (yalnızca Standart modda, Boost'tan ÖNCE)
+            let denoisedChunk: Data
+            if denoiserEnabled, let denoiser = neuralDenoiser {
+                denoisedChunk = denoiser.processPCM16(rawChunk)
+            } else {
+                denoisedChunk = rawChunk
+            }
+
+            // 2. Silero VAD v6 sinirsel insan sesi algılama (temizlenmiş 16 kHz sinyal üzerinde)
+            let vadProbability: Float?
+            if vadEnabled, let vad = neuralVAD {
+                vadProbability = vad.processPCM16(denoisedChunk.isEmpty ? rawChunk : denoisedChunk)
+            } else {
+                vadProbability = nil
+            }
+
+            // 3. Gerçek zamanlı kazanç (AGC + Tanh Limiter) — temiz ses üzerinde çalışır
+            let chunk: Data
+            if denoisedChunk.isEmpty {
+                chunk = Data()
+            } else {
+                chunk = boostEnabled
+                    ? MicrophoneBoostProcessor.shared.processPCM16Data(denoisedChunk, enabled: true)
+                    : denoisedChunk
+            }
 
             lock.lock()
             let cancelled = cancelledDeliveryGeneration == generation
             if !cancelled {
                 currentPower = calculatedPower
+                currentSpeechProbability = vadProbability
                 if digitalSilenceDetector.observe(bufferDuration: bufferDuration, maxAbsSample: maxAbsSample),
                    !isRecoveringEngine, !isStopping {
                     shouldRecoverDeadMic = true
                 }
-                // Kapıyı aynı güç değeriyle besle: ek analiz yok, tek kaynak.
+                // Kapıyı ham güç + sinirsel VAD olasılığıyla besle.
                 speechGate.update(
                     powerDB: calculatedPower,
                     now: nowUptime,
-                    isRecording: recordingState
+                    isRecording: recordingState,
+                    speechProbability: vadProbability
                 )
-                bufferedPCMData.append(chunk)
-                if let callback = chunkCallback {
-                    accumulatedPCM.append(chunk)
-                    while true {
-                        let requiredBytes = hasDeliveredInitialStreamingChunk
-                            ? Self.streamingChunkByteCount
-                            : Self.initialStreamingChunkByteCount
-                        guard accumulatedPCM.count - accumulatedPCMOffset >= requiredBytes else { break }
-                        let start = accumulatedPCMOffset
-                        let end = start + requiredBytes
-                        if readyChunks == nil { readyChunks = [] }
-                        readyChunks?.append(accumulatedPCM.subdata(in: start..<end))
-                        accumulatedPCMOffset = end
-                        hasDeliveredInitialStreamingChunk = true
+                if !chunk.isEmpty {
+                    bufferedPCMData.append(chunk)
+                    if let callback = chunkCallback {
+                        accumulatedPCM.append(chunk)
+                        while true {
+                            let requiredBytes = hasDeliveredInitialStreamingChunk
+                                ? Self.streamingChunkByteCount
+                                : Self.initialStreamingChunkByteCount
+                            guard accumulatedPCM.count - accumulatedPCMOffset >= requiredBytes else { break }
+                            let start = accumulatedPCMOffset
+                            let end = start + requiredBytes
+                            if readyChunks == nil { readyChunks = [] }
+                            readyChunks?.append(accumulatedPCM.subdata(in: start..<end))
+                            accumulatedPCMOffset = end
+                            hasDeliveredInitialStreamingChunk = true
+                        }
+                        compactAccumulatedPCMIfNeeded()
+                        localCallback = callback
                     }
-                    compactAccumulatedPCMIfNeeded()
-                    localCallback = callback
                 }
             }
             lock.unlock()
@@ -913,15 +944,82 @@ public class AudioRecorder: NSObject {
         }
     }
 
+    private func applyHighPassIfNeeded(
+        to buffer: AVAudioPCMBuffer,
+        enabled: Bool,
+        voiceProcessingActive vpActive: Bool
+    ) {
+        guard enabled, let floatData = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        let frameCount = Int(buffer.frameLength)
+        let channelCount = Int(buffer.format.channelCount)
+        if vpActive || channelCount <= 1 {
+            highPassFilter.processInPlace(floatData[0], count: frameCount, channel: 0, stride: 1)
+        } else if buffer.format.isInterleaved {
+            for ch in 0..<channelCount {
+                highPassFilter.processInPlace(
+                    floatData[0].advanced(by: ch),
+                    count: frameCount,
+                    channel: ch,
+                    stride: channelCount
+                )
+            }
+        } else {
+            for ch in 0..<channelCount {
+                highPassFilter.processInPlace(floatData[ch], count: frameCount, channel: ch, stride: 1)
+            }
+        }
+    }
+
+    private func convertBufferToPCM16(
+        buffer: AVAudioPCMBuffer,
+        converter: AVAudioConverter,
+        outputBuffer: AVAudioPCMBuffer
+    ) -> (chunk: Data?, hadError: Bool) {
+        outputBuffer.frameLength = 0
+        var error: NSError?
+        var haveData = true
+        let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
+            if haveData {
+                haveData = false
+                outStatus.pointee = .haveData
+                return buffer
+            }
+            outStatus.pointee = .noDataNow
+            return nil
+        }
+
+        let status = converter.convert(to: outputBuffer, error: &error, withInputFrom: inputBlock)
+        let frameLength = outputBuffer.frameLength
+        let chunk: Data?
+        if (status == .haveData || status == .inputRanDry),
+           frameLength > 0,
+           let channelData = outputBuffer.int16ChannelData {
+            chunk = Data(
+                bytes: channelData[0],
+                count: Int(frameLength) * MemoryLayout<Int16>.size
+            )
+        } else {
+            chunk = nil
+        }
+        return (chunk, status == .error || error != nil)
+    }
+
     public func start(
         onAudioChunk: ((Data) -> Void)? = nil,
         onFirstAudioBuffer: (() -> Void)? = nil,
         processingMode: RecordingAudioProcessingMode? = nil
     ) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        // CoreML modellerini lock dışında (warm() henüz bitmediyse) garanti altına al.
+        prewarmNeuralModelsIfNeeded()
 
-        guard !recordingState, !isStopping else { return false }
+        var preRollReadyChunks: [Data]? = nil
+        var preRollDeliveryGeneration: UInt64 = 0
+
+        lock.lock()
+        guard !recordingState, !isStopping else {
+            lock.unlock()
+            return false
+        }
         lingerTimer?.cancel()
         lingerTimer = nil
         let wasLingering = isLingering
@@ -934,8 +1032,11 @@ public class AudioRecorder: NSObject {
         guard preparePipelineLocked(),
               let engine = audioEngine,
               let hwFormat = preparedHardwareFormat else {
+            lock.unlock()
             return false
         }
+
+        let cfg = ConfigManager.shared.config
 
         // İşleme planı kayıt başına snapshot alınır; realtime callback içinde
         // ConfigManager veya dosya/ayar erişimi yapılmaz. Batch ve canlı yollar
@@ -946,13 +1047,11 @@ public class AudioRecorder: NSObject {
             // Callback'li kullanım canlı akış sözleşmesidir; çağıran config'te
             // batch sağlayıcı seçili olsa bile final WAV ile stream aynı işlenmiş
             // PCM'i görmelidir.
-            processingModeForRecording = ConfigManager.shared.config.enable_microphone_boost
+            processingModeForRecording = cfg.enable_microphone_boost
                 ? .realtimeBoost
                 : .none
         } else {
-            processingModeForRecording = RecordingAudioProcessingMode.resolve(
-                config: ConfigManager.shared.config
-            )
+            processingModeForRecording = RecordingAudioProcessingMode.resolve(config: cfg)
         }
         chunkCallback = onAudioChunk
         firstAudioBufferCallback = onFirstAudioBuffer
@@ -962,6 +1061,7 @@ public class AudioRecorder: NSObject {
         bufferedPCMData = Data()
         bufferedPCMData.reserveCapacity(320 * 1024)
         currentPower = -160.0
+        currentSpeechProbability = nil
         hasDeliveredInitialStreamingChunk = false
         startTime = CFAbsoluteTimeGetCurrent()
         let nowUptime = ProcessInfo.processInfo.systemUptime
@@ -971,30 +1071,95 @@ public class AudioRecorder: NSObject {
         isRecoveringEngine = false
         activeTapCallbacks = DispatchGroup()
         deliveryGeneration &+= 1
+        preRollDeliveryGeneration = deliveryGeneration
         cancelledDeliveryGeneration = nil
+
         let dspMode = Self.isRunningTests
             ? MicrophoneProcessingMode.raw
-            : MicrophoneProcessingMode.resolve(ConfigManager.shared.config.microphone_processing_mode)
-        highPassEnabledForRecording = (dspMode != .raw) && ConfigManager.shared.config.enable_high_pass_filter
-        highPassFilter.reset()
-        MicrophoneBoostProcessor.shared.reset()
+            : MicrophoneProcessingMode.resolve(cfg.microphone_processing_mode)
+        highPassEnabledForRecording = (dspMode != .raw) && cfg.enable_high_pass_filter
+        let wantNeuralDenoiser = !Self.isRunningTests && (dspMode == .auto) && cfg.enable_neural_denoiser
+        let wantNeuralVAD = !Self.isRunningTests && cfg.enable_neural_vad
+        let wantPreRoll = !Self.isRunningTests && cfg.enable_pre_roll_buffer
+        preRollEnabledForLinger = wantPreRoll
+        let hotLingerReuse = wasLingering && engine.isRunning && reusedWarmPipeline
+
+        var preRollProcessed = Data()
+        var preRollVadProbability: Float? = nil
+        var preRollDurationMs = 0
 
         converterLock.lock()
-        audioConverter?.reset()
+        if !hotLingerReuse {
+            highPassFilter.reset()
+            audioConverter?.reset()
+            preRollBuffer.reset()
+        }
+        MicrophoneBoostProcessor.shared.reset()
+        neuralDenoiser?.reset()
+        neuralVAD?.reset()
+        let activeDenoiser = wantNeuralDenoiser && (neuralDenoiser != nil)
+        let activeVAD = wantNeuralVAD && (neuralVAD != nil)
+        neuralDenoiserEnabledForRecording = activeDenoiser
+        neuralVADEnabledForRecording = activeVAD
+
+        if hotLingerReuse && wantPreRoll && !preRollBuffer.isEmpty {
+            let preRollRaw = preRollBuffer.drainPCM16Data()
+            preRollDurationMs = Int((Double(preRollRaw.count / MemoryLayout<Int16>.size) / 16.0).rounded())
+            if !preRollRaw.isEmpty {
+                let denoised: Data
+                if activeDenoiser, let denoiser = neuralDenoiser {
+                    denoised = denoiser.processPCM16(preRollRaw)
+                } else {
+                    denoised = preRollRaw
+                }
+                if activeVAD, let vad = neuralVAD {
+                    preRollVadProbability = vad.processPCM16(denoised.isEmpty ? preRollRaw : denoised)
+                }
+                if !denoised.isEmpty {
+                    preRollProcessed = (processingModeForRecording == .realtimeBoost)
+                        ? MicrophoneBoostProcessor.shared.processPCM16Data(denoised, enabled: true)
+                        : denoised
+                }
+            }
+        }
         converterLock.unlock()
+
+        if !preRollProcessed.isEmpty {
+            currentSpeechProbability = preRollVadProbability
+            bufferedPCMData.append(preRollProcessed)
+            if onAudioChunk != nil {
+                accumulatedPCM.append(preRollProcessed)
+                while true {
+                    let requiredBytes = hasDeliveredInitialStreamingChunk
+                        ? Self.streamingChunkByteCount
+                        : Self.initialStreamingChunkByteCount
+                    guard accumulatedPCM.count - accumulatedPCMOffset >= requiredBytes else { break }
+                    let start = accumulatedPCMOffset
+                    let end = start + requiredBytes
+                    if preRollReadyChunks == nil { preRollReadyChunks = [] }
+                    preRollReadyChunks?.append(accumulatedPCM.subdata(in: start..<end))
+                    accumulatedPCMOffset = end
+                    hasDeliveredInitialStreamingChunk = true
+                }
+                compactAccumulatedPCMIfNeeded()
+            }
+        }
 
         // İlk donanım callback'i engine.start() dönmeden gelebilir. Durumu önce
         // etkinleştirip lock'u start boyunca tuttuğumuzda callback doğru oturuma
         // bağlanır ve dönüşten hemen sonra ilerler; ilk tampon boşa atılmaz.
         recordingState = true
         do {
-            let hotLingerReuse = wasLingering && engine.isRunning
             if !engine.isRunning {
                 try engine.start()
             }
             startStallWatchdogLocked()
             let mode = hotLingerReuse ? "hot-linger" : (reusedWarmPipeline ? "warm" : "cold")
-            print("[AudioRecorder] ✅ Mikrofon aktif [\(mode)] (\(Int(hwFormat.sampleRate))Hz, ch=\(hwFormat.channelCount), AppleVP=\(voiceProcessingActive ? "ON" : "OFF"), HPF80=\(highPassEnabledForRecording ? "ON" : "OFF")).")
+            print("[AudioRecorder] ✅ Mikrofon aktif [\(mode)] (\(Int(hwFormat.sampleRate))Hz, ch=\(hwFormat.channelCount), AppleVP=\(voiceProcessingActive ? "ON" : "OFF"), HPF80=\(highPassEnabledForRecording ? "ON" : "OFF"), GTCRN=\(activeDenoiser ? "ON" : "OFF"), SileroVAD=\(activeVAD ? "ON" : "OFF"), PreRoll=\(preRollDurationMs)ms).")
+            lock.unlock()
+            if let onAudioChunk, let preRollReadyChunks, !preRollReadyChunks.isEmpty {
+                enqueueReadyChunks(preRollReadyChunks, callback: onAudioChunk, generation: preRollDeliveryGeneration)
+            }
             return true
         } catch {
             recordingState = false
@@ -1005,8 +1170,12 @@ public class AudioRecorder: NSObject {
             accumulatedPCMOffset = 0
             bufferedPCMData = Data()
             currentPower = -160.0
+            currentSpeechProbability = nil
             processingModeForRecording = .none
+            neuralDenoiserEnabledForRecording = false
+            neuralVADEnabledForRecording = false
             print("[AudioRecorder] ❌ Mikrofon motoru başlatılamadı: \(error.localizedDescription)")
+            lock.unlock()
             return false
         }
     }
@@ -1030,13 +1199,24 @@ public class AudioRecorder: NSObject {
         return speechGate.state
     }
 
-    /// Tuş bırakıldığında (adaptive post-roll) aktif konuşma enerjisi olup
-    /// olmadığını, adaptif gürültü tabanı ve konuşma kapısıyla birlikte değerlendirir.
+    /// Tuş bırakıldığında (adaptive post-roll) aktif konuşma olup olmadığını
+    /// sinirsel VAD olasılığı, adaptif gürültü tabanı ve konuşma kapısıyla değerlendirir.
     public func isActivelySpeakingForPostRoll() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard recordingState else { return false }
-        return speechGate.isActivelySpeaking(powerDB: currentPower)
+        return speechGate.isActivelySpeaking(
+            powerDB: currentPower,
+            speechProbability: currentSpeechProbability
+        )
+    }
+
+    /// Anlık Silero VAD konuşma olasılığı (`[0, 1]`), devre dışıysa nil.
+    public func speechProbability() -> Float? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard recordingState else { return nil }
+        return currentSpeechProbability
     }
 
     /// Adaptif gürültü tabanı (dBFS). Ayarlar ekranında tanılama için.
@@ -1081,7 +1261,11 @@ public class AudioRecorder: NSObject {
             isBluetoothRoute: Self.isDefaultInputBluetooth()
         )
         let shouldLingerEngine = !voiceProcessingActive && lingerWindow != nil && (audioEngine?.isRunning == true)
-        isLingering = shouldLingerEngine
+        let usedNeuralDenoiser = neuralDenoiserEnabledForRecording
+        let boostEnabledForFlush = processingModeForRecording == .realtimeBoost
+        preRollEnabledForLinger = !Self.isRunningTests && ConfigManager.shared.config.enable_pre_roll_buffer
+        neuralDenoiserEnabledForRecording = false
+        neuralVADEnabledForRecording = false
         let engine = audioEngine
         let callbackGroup = activeTapCallbacks
         let generation = deliveryGeneration
@@ -1097,9 +1281,31 @@ public class AudioRecorder: NSObject {
             stopEngine(engine, removeTap: false)
         }
         callbackGroup.wait()
+
+        // GTCRN sinirsel temizleyici açıksa son 16 ms OLA kuyruğunu eksiksiz boşalt;
+        // yeni linger oturumu için ön-tamponu temizle (eski kayıt kuyruğu sızmasın).
+        var flushedTailChunk = Data()
+        converterLock.lock()
+        if usedNeuralDenoiser, let denoiser = neuralDenoiser {
+            let tail = denoiser.flushPCM16()
+            if !tail.isEmpty {
+                flushedTailChunk = boostEnabledForFlush
+                    ? MicrophoneBoostProcessor.shared.processPCM16Data(tail, enabled: true)
+                    : tail
+            }
+        }
+        preRollBuffer.reset()
+        converterLock.unlock()
+
         flushChunkDeliveryQueue()
 
         lock.lock()
+        if !flushedTailChunk.isEmpty {
+            bufferedPCMData.append(flushedTailChunk)
+            if chunkCallback != nil {
+                accumulatedPCM.append(flushedTailChunk)
+            }
+        }
         let remainingCallback = chunkCallback
         let remainingChunk = unconsumedAccumulatedPCM()
         let fullPCM = bufferedPCMData
@@ -1111,9 +1317,11 @@ public class AudioRecorder: NSObject {
         accumulatedPCMOffset = 0
         bufferedPCMData = Data()
         currentPower = -160.0
+        currentSpeechProbability = nil
         processingModeForRecording = .none
         hasDeliveredInitialStreamingChunk = false
         activeTapCallbacks = DispatchGroup()
+        isLingering = shouldLingerEngine
         isStopping = false
         cancelledDeliveryGeneration = nil
         if shouldLingerEngine, let lingerWindow {
@@ -1174,6 +1382,11 @@ public class AudioRecorder: NSObject {
 
         stopEngine(engine, removeTap: false)
         callbackGroup.wait()
+        converterLock.lock()
+        preRollBuffer.reset()
+        neuralDenoiser?.reset()
+        neuralVAD?.reset()
+        converterLock.unlock()
         // Cancel edilen oturumun daha önce kuyruğa alınmış blokları teslim
         // edilmez; kuyruk yine de boşaltılarak yeni oturuma sarkmaları engellenir.
         flushChunkDeliveryQueue()
@@ -1185,7 +1398,10 @@ public class AudioRecorder: NSObject {
         accumulatedPCMOffset = 0
         bufferedPCMData = Data()
         currentPower = -160.0
+        currentSpeechProbability = nil
         processingModeForRecording = .none
+        neuralDenoiserEnabledForRecording = false
+        neuralVADEnabledForRecording = false
         hasDeliveredInitialStreamingChunk = false
         activeTapCallbacks = DispatchGroup()
         isStopping = false
@@ -1238,6 +1454,11 @@ public class AudioRecorder: NSObject {
 
         stopEngine(engine, removeTap: removeTap)
         callbackGroup.wait()
+        converterLock.lock()
+        preRollBuffer.reset()
+        neuralDenoiser?.reset()
+        neuralVAD?.reset()
+        converterLock.unlock()
         flushChunkDeliveryQueue()
 
         lock.lock()
@@ -1252,7 +1473,10 @@ public class AudioRecorder: NSObject {
         accumulatedPCMOffset = 0
         bufferedPCMData = Data()
         currentPower = -160.0
+        currentSpeechProbability = nil
         processingModeForRecording = .none
+        neuralDenoiserEnabledForRecording = false
+        neuralVADEnabledForRecording = false
         hasDeliveredInitialStreamingChunk = false
         activeTapCallbacks = DispatchGroup()
         isStopping = false

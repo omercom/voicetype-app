@@ -1,0 +1,145 @@
+import XCTest
+@testable import VoiceTypingCore
+
+final class NeuralAudioPipelineTests: XCTestCase {
+
+    // MARK: - PreRollRingBuffer
+
+    func testPreRollRingBufferWrapAroundPreservesNewest250ms() {
+        var ring = PreRollRingBuffer(durationSeconds: 0.25, sampleRate: 16_000)
+        XCTAssertEqual(ring.capacitySamples, 4_000)
+        XCTAssertTrue(ring.isEmpty)
+
+        var pcm = Data()
+        pcm.reserveCapacity(5_500 * 2)
+        for i in 0..<5_500 {
+            var s = Int16(i).littleEndian
+            pcm.append(Data(bytes: &s, count: 2))
+        }
+
+        ring.append(pcm16Data: pcm.subdata(in: 0..<1_300))
+        ring.append(pcm16Data: pcm.subdata(in: 1_300..<7_000))
+        ring.append(pcm16Data: pcm.subdata(in: 7_000..<pcm.count))
+
+        XCTAssertEqual(ring.sampleCount, 4_000)
+        let drained = ring.drainPCM16Data()
+        XCTAssertTrue(ring.isEmpty)
+        XCTAssertEqual(drained.count, 4_000 * 2)
+
+        let first = drained.withUnsafeBytes { Int16(littleEndian: $0.loadUnaligned(fromByteOffset: 0, as: Int16.self)) }
+        let last = drained.withUnsafeBytes { Int16(littleEndian: $0.loadUnaligned(fromByteOffset: 3_999 * 2, as: Int16.self)) }
+        XCTAssertEqual(first, 1_500)
+        XCTAssertEqual(last, 5_499)
+    }
+
+    func testPreRollRingBufferOversizedSingleAppendKeepsTail() {
+        var ring = PreRollRingBuffer(durationSeconds: 0.1, sampleRate: 1_000)
+        XCTAssertEqual(ring.capacitySamples, 100)
+
+        var pcm = Data()
+        for i in 0..<350 {
+            var s = Int16(i).littleEndian
+            pcm.append(Data(bytes: &s, count: 2))
+        }
+        ring.append(pcm16Data: pcm)
+        let samples = ring.snapshotSamples()
+        XCTAssertEqual(samples.count, 100)
+        XCTAssertEqual(samples.first, 250)
+        XCTAssertEqual(samples.last, 349)
+    }
+
+    // MARK: - STFT / iSTFT COLA Identity
+
+    func testStreamingNeuralDenoiserSTFTCOLAIdentity() throws {
+        let denoiser = try StreamingNeuralDenoiser.makeSTFTIdentityPassThrough()
+        var signal = [Float](repeating: 0, count: 3_123)
+        for i in 0..<signal.count {
+            let t = Float(i) / 16_000.0
+            signal[i] = 0.5 * sin(2 * Float.pi * 440.0 * t) + 0.25 * cos(2 * Float.pi * 1_337.0 * t)
+        }
+
+        var recon: [Float] = []
+        var offset = 0
+        while offset < signal.count {
+            let end = min(signal.count, offset + 683)
+            recon.append(contentsOf: denoiser.processFloatSamples(Array(signal[offset..<end])))
+            offset = end
+        }
+        recon.append(contentsOf: denoiser.flushFloatSamples())
+
+        XCTAssertEqual(recon.count, signal.count)
+        let maxErr = zip(signal, recon).map { abs($0 - $1) }.max() ?? 1.0
+        XCTAssertLessThan(maxErr, 1e-5)
+    }
+
+    // MARK: - Bundled CoreML Models
+
+    func testBundledCoreMLModelsLoadAndRun() {
+        let vad = NeuralSpeechVAD.loadBundled()
+        XCTAssertNotNil(vad, "SileroVAD.mlmodelc paket içinde bulunup yüklenmelidir")
+        if let vad {
+            let silence = Data(count: 512 * 4 * MemoryLayout<Int16>.size)
+            let p = vad.processPCM16(silence)
+            XCTAssertNotNil(p)
+            if let p {
+                XCTAssertLessThan(p, 0.2)
+            }
+        }
+
+        let denoiser = StreamingNeuralDenoiser.loadBundled()
+        XCTAssertNotNil(denoiser, "GTCRNDenoiser.mlmodelc paket içinde bulunup yüklenmelidir")
+        if let denoiser {
+            let input = Data(count: 1_000 * MemoryLayout<Int16>.size)
+            var out = denoiser.processPCM16(input)
+            out.append(denoiser.flushPCM16())
+            XCTAssertEqual(out.count, input.count)
+        }
+    }
+
+    // MARK: - SpeechGate Hybrid Neural + Acoustic
+
+    func testSpeechGateNeuralRejectsLoudNonSpeechNoise() {
+        var gate = SpeechGate()
+        // Gürültülü ortamda yüksek dB (-28 dB klavye/fan) ancak Silero prob düşük (0.04)
+        for i in 0..<40 {
+            let t = Double(i) * 0.032
+            let st = gate.update(powerDB: -28.0, now: t, isRecording: true, speechProbability: 0.04)
+            XCTAssertEqual(st, .silent)
+        }
+        XCTAssertFalse(gate.isActivelySpeaking(powerDB: -28.0, speechProbability: 0.04))
+    }
+
+    func testSpeechGateNeuralOpensOnQuietSpeechAndHoldsAcrossUnvoiced() {
+        var gate = SpeechGate()
+        // Kalibrasyon sessizliği
+        for i in 0..<10 {
+            _ = gate.update(powerDB: -68.0, now: Double(i) * 0.032, isRecording: true, speechProbability: 0.01)
+        }
+        // Fısıltı (-58 dB) ama Silero insan sesi prob = 0.88
+        var state: SpeechGateState = .silent
+        for i in 10..<20 {
+            state = gate.update(powerDB: -58.0, now: Double(i) * 0.032, isRecording: true, speechProbability: 0.88)
+        }
+        XCTAssertEqual(state, .speech)
+        XCTAssertTrue(gate.isActivelySpeaking(powerDB: -58.0, speechProbability: 0.88))
+
+        // Sert ünsüz / kısık ara (prob = 0.30 >= stay 0.25) -> konuşma sürer
+        let stayState = gate.update(powerDB: -62.0, now: 20 * 0.032, isRecording: true, speechProbability: 0.30)
+        XCTAssertEqual(stayState, .speech)
+
+        // Konuşma bitti (prob = 0.05 < 0.25) -> hemen holding'e geçer ve post-roll aktif konuşma FALSE olur
+        let holdState = gate.update(powerDB: -35.0, now: 21 * 0.032, isRecording: true, speechProbability: 0.05)
+        XCTAssertEqual(holdState, .holding)
+        XCTAssertFalse(gate.isActivelySpeaking(powerDB: -35.0, speechProbability: 0.05))
+    }
+
+    // MARK: - AppConfig Backwards Compatibility
+
+    func testAppConfigLegacyJSONDefaultsNeuralFlagsToTrue() throws {
+        let legacyJSON = #"{"provider":"apple","language":"tr"}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
+        XCTAssertTrue(decoded.enable_neural_denoiser)
+        XCTAssertTrue(decoded.enable_neural_vad)
+        XCTAssertTrue(decoded.enable_pre_roll_buffer)
+    }
+}

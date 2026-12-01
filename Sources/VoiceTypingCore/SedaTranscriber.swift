@@ -1,8 +1,11 @@
 import Foundation
 import Darwin
 
-/// CPU-only local STT. A reusable worker keeps the model loaded between dictations.
+/// DEPRECATED: Legacy Python (`seda_worker.py`) local STT bridge.
+/// Retained for backwards compatibility/reference only; VoiceType uses native
+/// Swift + CoreML providers (`apple`, `gemini`, `groq`, `assemblyai`).
 final class SedaTranscriber {
+    static let isDeprecated = true
     static let model = "atasoglu/seda-v0.2"
     static let revision = "62e2cc1615a63c433b6956214a548267ada5a774"
     static let runtimeURL = FileManager.default.homeDirectoryForCurrentUser

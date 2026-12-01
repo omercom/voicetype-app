@@ -154,6 +154,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var testRecordButton: NSButton!
     private var micProcessingPopUp: NSPopUpButton!
     private var highPassFilterCheckbox: NSButton!
+    private var neuralDenoiserCheckbox: NSButton!
+    private var neuralVADCheckbox: NSButton!
+    private var preRollBufferCheckbox: NSButton!
     private var micHardwareReadoutLabel: NSTextField!
     private var optimizeMicGainButton: NSButton!
 
@@ -1343,8 +1346,8 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             providerNoteLabel.stringValue = "🎙 AssemblyAI Dictation API: Sesi gönderime hazır metne dönüştürür; dolgu ve öz-düzeltmeleri varsayılan olarak temizler."
         case "seda":
             providerNoteLabel.stringValue = sedaInstallationCheck()
-                ? "Seda-v0.2: Yerel canlı Türkçe dikte ve HUD önizlemesi. Beam 4 + dil modeli; noktalama ve özel sözlük yoktur."
-                : "Seda-v0.2 kurulu değil. Yeniden kurun veya başka bir sağlayıcı seçin."
+                ? "⚠️ Seda-v0.2 (Kullanımdan Kaldırıldı / Deprecated): Eski yerel Python motoru. Yerine Apple Speech (Çevrimdışı) önerilir."
+                : "⚠️ Seda-v0.2 (Kullanımdan Kaldırıldı / Deprecated): Kurulu değil. Yerine Apple Speech veya başka bir sağlayıcı seçin."
         default:
             providerNoteLabel.stringValue = "Sağlayıcı ayarını kontrol edin."
         }
@@ -1930,7 +1933,14 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     // TAB 3: Sistem & İzinler (Native macOS Two-Column Layout & Hardware Test)
     // =========================================================================
     private func buildTab3PermissionsView() -> NSView {
-        let container = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 650, height: 535))
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 650, height: 535))
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+
+        let container = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 615))
+        scrollView.documentView = container
 
         // 1. MİKROFON İZNİ
         let micSectionLabel = createSectionLabel(text: "Mikrofon İzni", y: 20)
@@ -2083,18 +2093,42 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         highPassFilterCheckbox.frame = NSRect(x: 175, y: 403, width: 440, height: 18)
         container.addSubview(highPassFilterCheckbox)
 
-        let gainLabel = createSectionLabel(text: "Donanım Kazancı", y: 429)
+        neuralDenoiserCheckbox = NSButton(
+            checkboxWithTitle: "Sinirsel Gürültü Temizleyici (CoreML GTCRN · Fan & Klavye Temizleme)",
+            target: self,
+            action: #selector(checkboxChanged(_:))
+        )
+        neuralDenoiserCheckbox.frame = NSRect(x: 175, y: 425, width: 440, height: 18)
+        container.addSubview(neuralDenoiserCheckbox)
+
+        neuralVADCheckbox = NSButton(
+            checkboxWithTitle: "Sinirsel İnsan Sesi Algılama (CoreML Silero VAD · Gürültüde Doğru Tetik)",
+            target: self,
+            action: #selector(checkboxChanged(_:))
+        )
+        neuralVADCheckbox.frame = NSRect(x: 175, y: 447, width: 440, height: 18)
+        container.addSubview(neuralVADCheckbox)
+
+        preRollBufferCheckbox = NSButton(
+            checkboxWithTitle: "250 ms Ön-Tampon (Pre-Roll · Sıcak Beklemede İlk Heceyi Korur)",
+            target: self,
+            action: #selector(checkboxChanged(_:))
+        )
+        preRollBufferCheckbox.frame = NSRect(x: 175, y: 469, width: 440, height: 18)
+        container.addSubview(preRollBufferCheckbox)
+
+        let gainLabel = createSectionLabel(text: "Donanım Kazancı", y: 499)
         container.addSubview(gainLabel)
 
         micHardwareReadoutLabel = NSTextField(wrappingLabelWithString: "Mikrofon donanım bilgisi taranıyor...")
-        micHardwareReadoutLabel.frame = NSRect(x: 175, y: 426, width: 280, height: 34)
+        micHardwareReadoutLabel.frame = NSRect(x: 175, y: 496, width: 280, height: 34)
         micHardwareReadoutLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         micHardwareReadoutLabel.textColor = .secondaryLabelColor
         micHardwareReadoutLabel.maximumNumberOfLines = 2
         micHardwareReadoutLabel.lineBreakMode = .byTruncatingMiddle
         container.addSubview(micHardwareReadoutLabel)
 
-        optimizeMicGainButton = NSButton(frame: NSRect(x: 462, y: 427, width: 153, height: 28))
+        optimizeMicGainButton = NSButton(frame: NSRect(x: 462, y: 497, width: 153, height: 28))
         optimizeMicGainButton.title = "Kazancı %75 Yap"
         optimizeMicGainButton.bezelStyle = .rounded
         optimizeMicGainButton.target = self
@@ -2102,19 +2136,19 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(optimizeMicGainButton)
 
         let dspNote = createNoteLabel(
-            text: "Standart mod AUHAL + 80 Hz HPF + yerel ducking ile müziği bozmaz. Kazanç %45 altındaysa yükseltebilirsiniz.",
-            y: 465
+            text: "Standart mod AUHAL + 80 Hz HPF + yerel CoreML (GTCRN & Silero VAD) ile müziği bozmaz ve tamamen çevrimdışı çalışır.",
+            y: 538
         )
-        dspNote.frame = NSRect(x: 175, y: 465, width: 440, height: 30)
+        dspNote.frame = NSRect(x: 175, y: 538, width: 440, height: 32)
         container.addSubview(dspNote)
 
         let tipLabel = NSTextField(labelWithString: "💡 İzinler tamamlandığında Sistem Ayarları gizlenir; açık işleriniz sonlandırılmaz.")
-        tipLabel.frame = NSRect(x: 175, y: 506, width: 440, height: 20)
+        tipLabel.frame = NSRect(x: 175, y: 578, width: 440, height: 20)
         tipLabel.font = NSFont.systemFont(ofSize: 10.5)
         tipLabel.textColor = .tertiaryLabelColor
         container.addSubview(tipLabel)
 
-        return container
+        return scrollView
     }
 
     // =========================================================================
@@ -2620,6 +2654,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             micProcessingPopUp.selectItem(at: 0)
         }
         highPassFilterCheckbox.state = cfg.enable_high_pass_filter ? .on : .off
+        neuralDenoiserCheckbox.state = cfg.enable_neural_denoiser ? .on : .off
+        neuralVADCheckbox.state = cfg.enable_neural_vad ? .on : .off
+        preRollBufferCheckbox.state = cfg.enable_pre_roll_buffer ? .on : .off
         updateMicProcessingControls()
         refreshMicHardwareReadout()
 
@@ -3111,8 +3148,19 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private func updateMicProcessingControls() {
         let selectedMode = (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? "auto"
         let isRaw = (selectedMode == "raw")
+        let isAuto = (selectedMode == "auto")
         highPassFilterCheckbox?.isEnabled = !isRaw
         highPassFilterCheckbox?.toolTip = isRaw ? "Ham Mikrofon modunda 80 Hz HPF devre dışıdır." : nil
+        neuralDenoiserCheckbox?.isEnabled = isAuto
+        if selectedMode == "raw" {
+            neuralDenoiserCheckbox?.toolTip = "Ham Mikrofon modunda stüdyo sinyali korunur; sinirsel temizleyici devre dışıdır."
+        } else if selectedMode == "apple_voice_processing" {
+            neuralDenoiserCheckbox?.toolTip = "Apple Voice Processing zaten donanım gürültü bastırma uygular; çift işlemeyi önlemek için GTCRN devre dışıdır."
+        } else {
+            neuralDenoiserCheckbox?.toolTip = "CoreML GTCRN (DNS3): 16 ms gecikmeyle fan, klima ve klavye gürültüsünü temizler; temiz konuşmayı bozmaz."
+        }
+        neuralVADCheckbox?.toolTip = "CoreML Silero VAD v6: 32 ms karelerle insan sesini gürültüden ayırır ve tuş bırakma son-kuyruğunu akıllı yönetir."
+        preRollBufferCheckbox?.toolTip = "Sıcak bekleme (linger) sırasında son 250 ms sesi tutarak kısayola basıldığında ilk hecenin kesilmesini önler."
     }
 
     @objc private func optimizeMicGainClicked() {
@@ -3334,6 +3382,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.mouse_trigger_button = selectedMouseTriggerButton()
             cfg.microphone_processing_mode = (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? "auto"
             cfg.enable_high_pass_filter = (highPassFilterCheckbox?.state == .on)
+            cfg.enable_neural_denoiser = (neuralDenoiserCheckbox?.state == .on)
+            cfg.enable_neural_vad = (neuralVADCheckbox?.state == .on)
+            cfg.enable_pre_roll_buffer = (preRollBufferCheckbox?.state == .on)
         }
 
         AppDelegate.updateDockVisibility(showDock)

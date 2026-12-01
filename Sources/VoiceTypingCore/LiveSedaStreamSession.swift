@@ -1,6 +1,7 @@
 import Foundation
 
 /// Serial transport preserves every PCM block, including silence and the final tail.
+/// DEPRECATED: Legacy streaming session for the deprecated Python `seda_worker.py` backend.
 final class LiveSedaStreamSession: LiveStreamSession {
     let id: UUID
     private let queue = DispatchQueue(label: "com.voicetyping.seda.stream", qos: .userInitiated)

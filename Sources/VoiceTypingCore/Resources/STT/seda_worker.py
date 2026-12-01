@@ -1,4 +1,9 @@
-"""Local Seda STT worker. stdout contains only the JSON result, never logs."""
+"""DEPRECATED: Legacy Python local Seda-v0.2 STT worker.
+
+Retained in the repository for archival/reference purposes only; VoiceType now
+runs 100% natively in Swift + CoreML (Apple Speech / Gemini / Groq / AssemblyAI).
+stdout contains only the JSON result, never logs.
+"""
 import argparse
 import base64
 import contextlib
