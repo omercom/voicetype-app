@@ -239,4 +239,85 @@ final class SpeechGateTests: XCTestCase {
         XCTAssertEqual(gate.state, .silent)
         XCTAssertFalse(gate.hasNeverSpoken, "Konuşma bittiyse 'hiç konuşulmadı' false olmalı")
     }
+
+    // MARK: - Kalibrasyon zehirlenmesi, gürültülü oda ve post-roll regresyonları
+
+    func testImmediateSpeechAfterBriefSilenceDoesNotPoisonCalibration() {
+        var gate = makeGate(calibration: 0.25, initialNoiseFloorDB: -75.0)
+        gate.update(powerDB: -75.0, now: 0.00)
+        gate.update(powerDB: -75.0, now: 0.04)
+        for t in stride(from: 0.08, through: 0.40, by: 0.04) {
+            gate.update(powerDB: -40.0, now: t)
+        }
+        XCTAssertEqual(gate.state, .speech, "Kalibrasyon penceresinde başlayan konuşma tabanı zehirlememeli")
+        XCTAssertLessThan(gate.noiseFloorDB, -60.0)
+    }
+
+    func testModulatedSpeechStartingOnFirstFrameDoesNotBlindGate() {
+        var gate = makeGate(calibration: 0.25, initialNoiseFloorDB: -75.0)
+        let frames: [(TimeInterval, Float)] = [
+            (0.00, -34.0),
+            (0.04, -56.0),
+            (0.08, -32.0),
+            (0.12, -34.0),
+            (0.16, -33.0),
+            (0.22, -35.0),
+            (0.28, -34.0)
+        ]
+        for (t, power) in frames {
+            gate.update(powerDB: power, now: t)
+        }
+        XCTAssertEqual(gate.state, .speech)
+        XCTAssertLessThan(gate.noiseFloorDB, -45.0)
+    }
+
+    func testOverestimatedNoiseFloorRecoversRapidlyOnBriefPause() {
+        var gate = makeGate(calibration: 0.0, initialNoiseFloorDB: -40.0)
+        for t in stride(from: 0.0, through: 0.35, by: 0.05) {
+            gate.update(powerDB: -75.0, now: t)
+        }
+        XCTAssertLessThan(gate.noiseFloorDB, -65.0)
+        gate.update(powerDB: -55.0, now: 0.40)
+        gate.update(powerDB: -55.0, now: 0.55)
+        XCTAssertEqual(gate.state, .speech)
+    }
+
+    func testNoisyRoomSpeechReturnsToSilentAfterTalkingStops() {
+        var gate = makeGate(gateFloorDB: -60.0, calibration: 0.25, initialNoiseFloorDB: -80.0)
+        for t in stride(from: 0.0, through: 0.25, by: 0.05) {
+            gate.update(powerDB: -45.0, now: t)
+        }
+        XCTAssertGreaterThan(gate.stayThresholdDB, -45.0, "Gürültülü odada sürdürme eşiği tabanın üstünde kalmalı")
+
+        gate.update(powerDB: -28.0, now: 0.30)
+        gate.update(powerDB: -28.0, now: 0.45)
+        XCTAssertEqual(gate.state, .speech)
+
+        gate.update(powerDB: -45.0, now: 0.50)
+        XCTAssertEqual(gate.state, .holding)
+        gate.update(powerDB: -45.0, now: 0.95)
+        XCTAssertEqual(gate.state, .silent)
+    }
+
+    func testPostRollActivityTracksQuietSpeechAndAvoidsHoldingStacking() {
+        var quietGate = makeGate(calibration: 0.25, initialNoiseFloorDB: -75.0)
+        for t in stride(from: 0.0, through: 0.25, by: 0.05) {
+            quietGate.update(powerDB: -75.0, now: t)
+        }
+        XCTAssertTrue(quietGate.isActivelySpeaking(powerDB: -42.0), "Kısık konuşma -34 dB altında da aktif sayılmalı")
+
+        quietGate.update(powerDB: -35.0, now: 0.30)
+        quietGate.update(powerDB: -35.0, now: 0.45)
+        XCTAssertEqual(quietGate.state, .speech)
+
+        quietGate.update(powerDB: -75.0, now: 0.50)
+        XCTAssertEqual(quietGate.state, .holding)
+        XCTAssertFalse(quietGate.isActivelySpeaking(powerDB: -75.0), ".holding sırasında post-roll sessizliği tanımalı")
+
+        var noisyGate = makeGate(calibration: 0.25, initialNoiseFloorDB: -80.0)
+        for t in stride(from: 0.0, through: 0.25, by: 0.05) {
+            noisyGate.update(powerDB: -40.0, now: t)
+        }
+        XCTAssertFalse(noisyGate.isActivelySpeaking(powerDB: -33.0), "Gürültülü odada eşik altı arka plan -34 dB üstünde bile tetiklememeli")
+    }
 }

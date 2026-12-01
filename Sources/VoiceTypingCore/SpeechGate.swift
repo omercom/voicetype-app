@@ -46,14 +46,21 @@ public struct SpeechGate {
 
     /// Kayıt başında ortam gürültüsünü öğrenmek için ayrılan süre.
     ///
-    /// Bu pencere olmadan adaptif taban işe yaramaz: ortam gürültüsü mutlak
-    /// tabanın üstündeyse kapı hemen açılır ve taban hiç öğrenilemez. Kalibrasyon
-    /// sırasında konuşma ilan edilmez, yalnızca taban ölçülür.
-    public static let defaultCalibrationSeconds: TimeInterval = 0.5
+    /// Konuşma başlamadan önce tabanı ölçer; ancak kalibrasyon sırasında
+    /// belirgin konuşma algılanırsa örnek taban hesabına katılmaz ve kapı
+    /// normal konuşmayı kaçırmadan açılabilir.
+    public static let defaultCalibrationSeconds: TimeInterval = 0.25
+
+    /// Adaptif giriş eşiği payı: `stayRatio = 0.5` (~-6.02 dB) iken
+    /// sürdürme eşiğinin gürültü tabanının ~3 dB üstünde kalması için +9 dB.
+    private static let adaptiveEnterMarginDB: Float = 9.0
+    /// Kalibrasyon penceresinde konuşmayı tabandan ayıran erken konuşma payı.
+    private static let calibrationEarlySpeechMarginDB: Float = 10.0
+    private static let maxCalibrationSamples = 64
 
     /// Gürültü tabanı EMA katsayıları (yalnızca konuşma sayılmayan karelerde).
     private static let noiseFloorAttack: Float = 0.02
-    private static let noiseFloorRelease: Float = 0.02
+    private static let noiseFloorRelease: Float = 0.35
 
     public let gateFloorDB: Float
     public let stayRatio: Float
@@ -73,9 +80,9 @@ public struct SpeechGate {
     private var lastUpdateAt: TimeInterval?
     /// Kayıt oturumunun başlangıcı (kalibrasyon penceresi için).
     private var sessionStartedAt: TimeInterval?
-    /// Kalibrasyon boyunca toplanan güç örnekleri (ortalama için).
-    private var calibrationSum: Float = 0
-    private var calibrationCount: Int = 0
+    /// Kalibrasyon boyunca toplanan gürültü örnekleri (alt yüzdelik tahmini için).
+    private var calibrationSamples: [Float] = []
+    private var calibrationCompleted: Bool = false
 
     public init(
         gateFloorDB: Float = SpeechGate.defaultGateFloorDB,
@@ -99,7 +106,7 @@ public struct SpeechGate {
 
     /// Konuşmayı başlatan eşik: adaptif taban ile mutlak tabanın yükseği.
     public var enterThresholdDB: Float {
-        max(noiseFloorDB + 6.0, gateFloorDB)
+        max(noiseFloorDB + Self.adaptiveEnterMarginDB, gateFloorDB)
     }
 
     /// Konuşmayı sürdüren eşik: giriş eşiğinin `stayRatio` katı, dB uzayında.
@@ -111,6 +118,13 @@ public struct SpeechGate {
         let ratio = min(1.0, max(0.01, stayRatio))
         let offsetDB = 20.0 * log10(ratio)   // stayRatio=0.5 → ~-6.02 dB
         return enterThresholdDB + offsetDB
+    }
+
+    private static func lowerPercentile(_ samples: [Float], quantile: Float = 0.20) -> Float {
+        guard !samples.isEmpty else { return -70.0 }
+        let sorted = samples.sorted()
+        let index = max(0, min(sorted.count - 1, Int(Float(sorted.count - 1) * quantile)))
+        return min(-20.0, max(-90.0, sorted[index]))
     }
 
     // MARK: - Güncelleme
@@ -137,26 +151,43 @@ public struct SpeechGate {
         lastUpdateAt = now
         if sessionStartedAt == nil { sessionStartedAt = now }
 
-        // Kalibrasyon: kaydın ilk anlarında yalnızca ortam gürültüsünü öğren.
-        // Konuşma ilan edilmez; aksi halde gürültülü bir odada kapı anında
-        // açılır ve taban hiç öğrenilemez (adaptif eşik işlevsiz kalırdı).
-        // Yavaş EMA burada işe yaramaz (0.5 sn'de yalnızca birkaç dB ilerler),
-        // bu yüzden kalibrasyon boyunca doğrudan ortalama alınır.
-        if let started = sessionStartedAt, now - started < calibrationSeconds {
-            calibrationSum += power
-            calibrationCount += 1
-            noiseFloorDB = min(-20.0, max(-90.0, calibrationSum / Float(calibrationCount)))
-            return state
+        // Kalibrasyon: kaydın ilk anlarında ortam gürültüsünün alt yüzdeliğini öğren.
+        // Konuşma hemen başlarsa veya heceler arasında kısa duraklama varsa
+        // yüksek konuşma kareleri tabana eklenmez ve kapı kilitlenmez.
+        if !calibrationCompleted {
+            if let started = sessionStartedAt, now - started < calibrationSeconds {
+                if !calibrationSamples.isEmpty {
+                    let earlyThreshold = max(enterThresholdDB, noiseFloorDB + Self.calibrationEarlySpeechMarginDB)
+                    if power >= earlyThreshold {
+                        if speechStartedAt == nil {
+                            speechStartedAt = now
+                        } else if now - (speechStartedAt ?? now) >= minSpeechSeconds {
+                            state = .speech
+                            speechEndedAt = nil
+                            calibrationCompleted = true
+                            calibrationSamples.removeAll(keepingCapacity: false)
+                        }
+                        return state
+                    } else {
+                        speechStartedAt = nil
+                    }
+                }
+                if calibrationSamples.count < Self.maxCalibrationSamples {
+                    calibrationSamples.append(power)
+                }
+                noiseFloorDB = Self.lowerPercentile(calibrationSamples)
+                return state
+            }
+            calibrationCompleted = true
+            calibrationSamples.removeAll(keepingCapacity: false)
         }
 
         switch state {
         case .silent:
-            // Sessizken gürültü tabanını yavaşça öğren.
-            adaptNoiseFloor(towards: power)
-
             if power >= enterThresholdDB {
                 // Aday konuşma: minSpeechSeconds dolmadan "speech" demeyiz,
                 // böylece tek karelik sıçramalar konuşma sayılmaz.
+                // Aday konuşma kareleri gürültü tabanına karıştırılmaz.
                 if speechStartedAt == nil {
                     speechStartedAt = now
                 } else if now - (speechStartedAt ?? now) >= minSpeechSeconds {
@@ -165,6 +196,8 @@ public struct SpeechGate {
                 }
             } else {
                 speechStartedAt = nil
+                // Sessizken gürültü tabanını öğren (aşağı toparlanma hızlıdır).
+                adaptNoiseFloor(towards: power)
             }
 
         case .speech, .holding:
@@ -211,7 +244,7 @@ public struct SpeechGate {
         speechEndedAt = now
     }
 
-    /// Gürültü tabanını yalnızca konuşma yokken, yavaş bir EMA ile günceller.
+    /// Gürültü tabanını yalnızca konuşma yokken EMA ile günceller.
     /// Konuşma sırasında taban güncellenmez; aksi halde konuşmanın kendisi
     /// tabanı yükseltir ve kapı kendi kendini sağırlaştırır.
     private mutating func adaptNoiseFloor(towards power: Float) {
@@ -229,8 +262,8 @@ public struct SpeechGate {
         speechEndedAt = nil
         lastUpdateAt = nil
         sessionStartedAt = nil
-        calibrationSum = 0
-        calibrationCount = 0
+        calibrationSamples.removeAll(keepingCapacity: false)
+        calibrationCompleted = false
         // Gürültü tabanı bilerek korunur: odanın gürültüsü oturumlar arasında
         // değişmez, her kayıtta yeniden öğrenmek gereksiz gecikme yaratır.
         // Yeni oturumun ilk anlarındaki kalibrasyon yine de çalışır ve
@@ -246,6 +279,15 @@ public struct SpeechGate {
     /// Şu an konuşma var mı (holding dahil: segment henüz kapanmadı).
     public var isSpeechActive: Bool {
         state != .silent
+    }
+
+    /// Tuş bırakıldığında (post-roll) hâlâ aktif konuşma enerjisi olup olmadığını
+    /// adaptif eşiklerle değerlendirir. `.holding` aktif konuşma sayılmaz; böylece
+    /// `silenceHoldSeconds` ile `ReleaseTailPolicy.quietSettle` üst üste binmez.
+    public func isActivelySpeaking(powerDB: Float) -> Bool {
+        if state == .speech { return true }
+        guard powerDB.isFinite else { return false }
+        return powerDB >= enterThresholdDB
     }
 
     /// Son güncellemede konuşma henüz hiç başlamadı mı.

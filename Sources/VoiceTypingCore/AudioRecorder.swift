@@ -1030,6 +1030,15 @@ public class AudioRecorder: NSObject {
         return speechGate.state
     }
 
+    /// Tuş bırakıldığında (adaptive post-roll) aktif konuşma enerjisi olup
+    /// olmadığını, adaptif gürültü tabanı ve konuşma kapısıyla birlikte değerlendirir.
+    public func isActivelySpeakingForPostRoll() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard recordingState else { return false }
+        return speechGate.isActivelySpeaking(powerDB: currentPower)
+    }
+
     /// Adaptif gürültü tabanı (dBFS). Ayarlar ekranında tanılama için.
     public func noiseFloorDB() -> Float {
         lock.lock()

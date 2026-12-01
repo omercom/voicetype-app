@@ -1362,7 +1362,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startedAt)
-                let isSpeaking = AudioRecorder.shared.speechGateState() != .silent || AudioRecorder.shared.averagePower() > -34.0
+                let isSpeaking = AudioRecorder.shared.isActivelySpeakingForPostRoll()
                 switch policy.decision(elapsed: elapsed, isSpeaking: isSpeaking) {
                 case .wait(let nextDelay):
                     scheduleStep(after: nextDelay)
@@ -1375,7 +1375,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: step)
         }
 
-        let initialSpeaking = AudioRecorder.shared.speechGateState() != .silent || AudioRecorder.shared.averagePower() > -34.0
+        let initialSpeaking = AudioRecorder.shared.isActivelySpeakingForPostRoll()
         switch policy.decision(elapsed: 0, isSpeaking: initialSpeaking) {
         case .wait(let delay):
             scheduleStep(after: delay)
