@@ -152,6 +152,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var testStatusLabel: NSTextField!
     private var testAudioResultLabel: NSTextField!
     private var testRecordButton: NSButton!
+    /// Settings test owns the active recording only while this is true, so
+    /// closing the window or the delayed stop never ends a user's dictation.
+    private var isTestRecordingActive = false
     private var micProcessingPopUp: NSPopUpButton!
     private var highPassFilterCheckbox: NSButton!
     private var neuralDenoiserCheckbox: NSButton!
@@ -2347,8 +2350,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         if isCapturingKey {
             stopCapturingKey(cancelled: true)
         }
-        if AudioRecorder.shared.isRecording {
-            _ = AudioRecorder.shared.stop()
+        if isTestRecordingActive {
+            isTestRecordingActive = false
+            AudioRecorder.shared.stopAsync { _, _ in }
         }
     }
 
@@ -2989,7 +2993,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     @objc private func testRecordClicked() {
-        guard !AudioRecorder.shared.isRecording else {
+        guard !AudioRecorder.shared.isRecording, !AudioRecorder.shared.isStoppingRecording else {
             testStatusLabel.stringValue = "⚠️ Başka bir kayıt devam ediyor. Önce onu bitirin."
             testStatusLabel.textColor = .systemOrange
             return
@@ -3010,68 +3014,82 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
         testRecordButton.isEnabled = false
         testRecordButton.title = "Kaydediliyor..."
+        isTestRecordingActive = true
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard let self = self else { return }
-            let (data, dur) = AudioRecorder.shared.stop()
-            SoundManager.shared.playStop()
-            self.testRecordButton.title = "Deşifre ediliyor..."
-
-            guard let audioData = data, !audioData.isEmpty else {
+            guard self.isTestRecordingActive else {
+                // Pencere kapatılırken test kaydı zaten durduruldu.
                 self.testRecordButton.isEnabled = true
                 self.testRecordButton.title = "2 Sn Test Kaydı Yap"
-                self.testStatusLabel.stringValue = "⚠️ Ses yakalanamadı (Sessizlik veya mikrofon kapalı)."
+                self.testStatusLabel.stringValue = "⚠️ Test kaydı durduruldu (pencere kapatıldı)."
                 self.testStatusLabel.textColor = .systemOrange
-                SoundManager.shared.playCancel()
                 return
             }
+            self.isTestRecordingActive = false
 
-            self.testStatusLabel.stringValue = "⏳ Deşifre ediliyor (\(String(format: "%.1f", dur)) sn ses)..."
-            self.testStatusLabel.textColor = .systemBlue
+            // Motor kapatma ve WAV finalizasyonu ana thread'i bloklamadan arka planda yapılır.
+            AudioRecorder.shared.stopAsync { [weak self] data, dur in
+                guard let self = self else { return }
+                SoundManager.shared.playStop()
+                self.testRecordButton.title = "Deşifre ediliyor..."
 
-            var testConfig = ConfigManager.shared.config
-            testConfig.provider = self.selectedProviderID
-            testConfig.groq_api_key = self.groqKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            testConfig.gemini_api_key = self.geminiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            let groqIdx = max(0, self.groqModelPopUp.indexOfSelectedItem)
-            if groqIdx < ConfigManager.availableGroqModels.count {
-                testConfig.groq_model = ConfigManager.availableGroqModels[groqIdx].id
-            } else {
-                testConfig.groq_model = "whisper-large-v3"
-            }
-
-            let geminiIdx = max(0, self.geminiModelPopUp.indexOfSelectedItem)
-            if geminiIdx < geminiModelOptions.count {
-                testConfig.gemini_model = geminiModelOptions[geminiIdx].id
-            } else {
-                testConfig.gemini_model = AppConfig.defaultConfig.gemini_model
-            }
-
-            let lang = self.languageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !lang.isEmpty { testConfig.language = lang }
-
-            Transcriber.shared.transcribe(audioData: audioData, config: testConfig) { res in
-                DispatchQueue.main.async {
-                    let recognizedText = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let audioData = data, !audioData.isEmpty else {
                     self.testRecordButton.isEnabled = true
                     self.testRecordButton.title = "2 Sn Test Kaydı Yap"
+                    self.testStatusLabel.stringValue = "⚠️ Ses yakalanamadı (Sessizlik veya mikrofon kapalı)."
+                    self.testStatusLabel.textColor = .systemOrange
+                    SoundManager.shared.playCancel()
+                    return
+                }
 
-                    if res.success && !recognizedText.isEmpty {
-                        self.testStatusLabel.stringValue = "✅ Deşifre başarılı (\(String(format: "%.2f", res.latency)) sn - \(res.provider))"
-                        self.testStatusLabel.textColor = .systemGreen
-                        self.testAudioResultLabel.stringValue = "\"\(recognizedText)\""
-                        SoundManager.shared.playSuccess()
-                    } else if res.success || Transcriber.isNoSpeechMessage(res.error ?? "") {
-                        self.testStatusLabel.stringValue = "⚠️ Ses algılanmadı. Lütfen test sırasında konuşun."
-                        self.testStatusLabel.textColor = .systemOrange
-                        self.testAudioResultLabel.stringValue = "Mikrofon çalışıyor olabilir; ancak deşifre edilecek konuşma bulunamadı."
-                        SoundManager.shared.playCancel()
-                    } else {
-                        self.testStatusLabel.stringValue = "❌ Deşifre hatası (\(res.provider))"
-                        self.testStatusLabel.textColor = .systemRed
-                        self.testAudioResultLabel.stringValue = res.error ?? "Bilinmeyen hata"
-                        SoundManager.shared.playCancel()
+                self.testStatusLabel.stringValue = "⏳ Deşifre ediliyor (\(String(format: "%.1f", dur)) sn ses)..."
+                self.testStatusLabel.textColor = .systemBlue
+
+                var testConfig = ConfigManager.shared.config
+                testConfig.provider = self.selectedProviderID
+                testConfig.groq_api_key = self.groqKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                testConfig.gemini_api_key = self.geminiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let groqIdx = max(0, self.groqModelPopUp.indexOfSelectedItem)
+                if groqIdx < ConfigManager.availableGroqModels.count {
+                    testConfig.groq_model = ConfigManager.availableGroqModels[groqIdx].id
+                } else {
+                    testConfig.groq_model = "whisper-large-v3"
+                }
+
+                let geminiIdx = max(0, self.geminiModelPopUp.indexOfSelectedItem)
+                if geminiIdx < geminiModelOptions.count {
+                    testConfig.gemini_model = geminiModelOptions[geminiIdx].id
+                } else {
+                    testConfig.gemini_model = AppConfig.defaultConfig.gemini_model
+                }
+
+                let lang = self.languageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !lang.isEmpty { testConfig.language = lang }
+
+                Transcriber.shared.transcribe(audioData: audioData, config: testConfig) { res in
+                    DispatchQueue.main.async {
+                        let recognizedText = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.testRecordButton.isEnabled = true
+                        self.testRecordButton.title = "2 Sn Test Kaydı Yap"
+
+                        if res.success && !recognizedText.isEmpty {
+                            self.testStatusLabel.stringValue = "✅ Deşifre başarılı (\(String(format: "%.2f", res.latency)) sn - \(res.provider))"
+                            self.testStatusLabel.textColor = .systemGreen
+                            self.testAudioResultLabel.stringValue = "\"\(recognizedText)\""
+                            SoundManager.shared.playSuccess()
+                        } else if res.success || Transcriber.isNoSpeechMessage(res.error ?? "") {
+                            self.testStatusLabel.stringValue = "⚠️ Ses algılanmadı. Lütfen test sırasında konuşun."
+                            self.testStatusLabel.textColor = .systemOrange
+                            self.testAudioResultLabel.stringValue = "Mikrofon çalışıyor olabilir; ancak deşifre edilecek konuşma bulunamadı."
+                            SoundManager.shared.playCancel()
+                        } else {
+                            self.testStatusLabel.stringValue = "❌ Deşifre hatası (\(res.provider))"
+                            self.testStatusLabel.textColor = .systemRed
+                            self.testAudioResultLabel.stringValue = res.error ?? "Bilinmeyen hata"
+                            SoundManager.shared.playCancel()
+                        }
                     }
                 }
             }

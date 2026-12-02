@@ -184,6 +184,87 @@ final class VoiceTypingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(data?.count ?? 0, 44)
     }
 
+    func testAudioRecorderStopAsyncCompletesOnMainThreadAndAllowsRestart() throws {
+        try requireMicrophoneTest()
+        let recorder = AudioRecorder.shared
+        XCTAssertTrue(recorder.start())
+        Thread.sleep(forTimeInterval: 0.3)
+
+        let stopped = expectation(description: "Asynchronous recorder stop completes")
+        recorder.stopAsync { data, duration in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertFalse(recorder.isRecording)
+            XCTAssertFalse(recorder.isStoppingRecording)
+            XCTAssertGreaterThan(duration, 0.25)
+            XCTAssertGreaterThanOrEqual(data?.count ?? 0, 44)
+            stopped.fulfill()
+        }
+        wait(for: [stopped], timeout: 5.0)
+
+        XCTAssertTrue(recorder.start(), "Recorder yeni bir oturum için tekrar kullanılabilmeli.")
+        _ = recorder.stop()
+        XCTAssertFalse(recorder.isStoppingRecording)
+    }
+
+    func testAudioRecorderAsyncLifecycleCallsWhenIdleCompleteOnMainThread() {
+        let recorder = AudioRecorder.shared
+        guard !recorder.isRecording, !recorder.isStoppingRecording else {
+            return XCTFail("Recorder bu test başlamadan boşta olmalı.")
+        }
+
+        let stopped = expectation(description: "Idle stopAsync completes")
+        recorder.stopAsync { data, duration in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertNil(data)
+            XCTAssertEqual(duration, 0.0)
+            stopped.fulfill()
+        }
+        let cancelled = expectation(description: "Idle cancelAsync completes")
+        recorder.cancelAsync {
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertFalse(recorder.isStoppingRecording)
+            cancelled.fulfill()
+        }
+        wait(for: [stopped, cancelled], timeout: 2.0, enforceOrder: true)
+    }
+
+    func testAudioRecorderCancelDuringAsyncStopWaitsForStopOwner() throws {
+        try requireMicrophoneTest()
+        let recorder = AudioRecorder.shared
+        let firstChunk = DispatchSemaphore(value: 0)
+        let releaseDelivery = DispatchSemaphore(value: 0)
+        var didBlockDelivery = false // Only touched on the serial delivery queue.
+        XCTAssertTrue(recorder.start(onAudioChunk: { _ in
+            guard !didBlockDelivery else { return }
+            didBlockDelivery = true
+            firstChunk.signal()
+            releaseDelivery.wait()
+        }))
+        XCTAssertEqual(firstChunk.wait(timeout: .now() + 3.0), .success, "Mikrofon ses bloğu üretmeli.")
+
+        // The blocked delivery keeps the stop owner inside its transition, so the
+        // cancel below deterministically arrives while the stop is finishing.
+        let stopped = expectation(description: "Cancelled stop returns no audio")
+        recorder.stopAsync { data, _ in
+            XCTAssertNil(data, "İptal edilen kaydın WAV verisi teslim edilmemeli.")
+            stopped.fulfill()
+        }
+        XCTAssertTrue(recorder.isStoppingRecording)
+        let cancelled = expectation(description: "Cancel completes after the stop owner")
+        recorder.cancelAsync {
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertFalse(recorder.isRecording)
+            XCTAssertFalse(recorder.isStoppingRecording, "Cancel, stop sahibi bitmeden tamamlanmamalı.")
+            cancelled.fulfill()
+        }
+        releaseDelivery.signal()
+        wait(for: [cancelled, stopped], timeout: 5.0, enforceOrder: true)
+
+        XCTAssertTrue(recorder.start(), "İptal sonrası yeni oturum başlayabilmeli.")
+        recorder.cancel()
+        XCTAssertFalse(recorder.isRecording)
+    }
+
     func testRealGroqTranscriptionWithSampleAudio() throws {
         let audioData = try liveSpeechSample()
         let cfg = ConfigManager.shared.config

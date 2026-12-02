@@ -37,7 +37,18 @@ public class AudioRecorder: NSObject {
     )
 
     private var recordingState = false
+    /// Exactly one lifecycle transition (stop, cancel, linger release or
+    /// teardown) owns the engine while this is true. Only that owner stops the
+    /// engine, removes the tap, drains tap callbacks and resets DSP state;
+    /// requests arriving meanwhile only record their intent below.
     private var isStopping = false
+    /// Entered when a transition begins and left when it ends, so a cancel can
+    /// wait for the in-flight owner instead of racing it. Replaced per transition.
+    private var transitionCompletion = DispatchGroup()
+    /// Teardown requested while another transition owned the engine.
+    private var teardownRequested = false
+    /// Linger release requested while a stop owned the engine.
+    private var lingerReleaseRequested = false
     private var inputTapInstalled = false
     private var activeTapCallbacks = DispatchGroup()
     private var deliveryGeneration: UInt64 = 0
@@ -92,6 +103,13 @@ public class AudioRecorder: NSObject {
         return recordingState
     }
 
+    /// True while the recorder is still draining callbacks or finalizing a stop.
+    public var isStoppingRecording: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isStopping
+    }
+
     /// Menüden başlatılan kayıtlarda da minimum süre kontrolünün klavye
     /// tetikleyicisiyle aynı çalışması için anlık kayıt süresini döner.
     public func currentRecordingDuration() -> Double {
@@ -141,6 +159,131 @@ public class AudioRecorder: NSObject {
             accumulatedPCM.removeSubrange(0..<accumulatedPCMOffset)
             accumulatedPCMOffset = 0
         }
+    }
+
+    /// Invalidates all queued deliveries for the current recording. Preserve the
+    /// original generation marker across repeated cancel requests so the stop
+    /// owner can still recognize that its session was cancelled.
+    private func invalidateCurrentDeliveryLocked() {
+        guard cancelledDeliveryGeneration == nil else { return }
+        cancelledDeliveryGeneration = deliveryGeneration
+        deliveryGeneration &+= 1
+    }
+
+    /// Caller must hold `lock`, must have checked that no transition is running,
+    /// and must end the transition exactly once with `endTransition`.
+    private func beginTransitionLocked() {
+        assert(!isStopping, "Only one recorder lifecycle transition may own the engine.")
+        let completion = DispatchGroup()
+        completion.enter()
+        transitionCompletion = completion
+        isStopping = true
+    }
+
+    /// Caller must hold `lock`; tap callbacks of the session must be drained.
+    private func resetSessionStateLocked() {
+        chunkCallback = nil
+        firstAudioBufferCallback = nil
+        accumulatedPCM = Data()
+        accumulatedPCMOffset = 0
+        bufferedPCMData = Data()
+        currentPower = -160.0
+        currentSpeechProbability = nil
+        processingModeForRecording = .none
+        neuralDenoiserEnabledForRecording = false
+        neuralVADEnabledForRecording = false
+        hasDeliveredInitialStreamingChunk = false
+        activeTapCallbacks = DispatchGroup()
+    }
+
+    /// Caller must hold `lock`; the engine must already be stopped without a tap.
+    private func releaseGraphLocked() {
+        audioEngine = nil
+        audioConverter = nil
+        conversionBuffer = nil
+        preparedHardwareFormat = nil
+        voiceProcessingActive = false
+        inputTapInstalled = false
+    }
+
+    /// Ends the transition owned by the caller. Requests recorded while the owner
+    /// worked are applied here by that owner, so the engine is never stopped by
+    /// two threads at once and a teardown is honored exactly once.
+    /// - Parameters:
+    ///   - session: Generation of the session finished by a stop, if any.
+    ///   - lingerWindow: Set when the stop kept the engine running. The linger
+    ///     is committed atomically with the end of the transition unless a
+    ///     cancel, teardown or linger release arrived; otherwise the retained
+    ///     engine is stopped before the transition ends.
+    ///   - warmAfterwards: Prepare the stopped graph again for the next start.
+    /// - Returns: Whether `session` was cancelled before the transition ended.
+    @discardableResult
+    private func endTransition(
+        session: UInt64? = nil,
+        lingerWindow: TimeInterval? = nil,
+        warmAfterwards: Bool
+    ) -> Bool {
+        lock.lock()
+        if let lingerWindow {
+            let cancelled = session.map { cancelledDeliveryGeneration == $0 } ?? false
+            if !cancelled && !teardownRequested && !lingerReleaseRequested {
+                isLingering = true
+                scheduleLingerExpirationLocked(after: lingerWindow)
+                finishTransitionLocked()
+                lock.unlock()
+                return false
+            }
+            let retainedEngine = audioEngine
+            lock.unlock()
+            stopEngine(retainedEngine, removeTap: false)
+            lock.lock()
+        }
+
+        var releasedGraph = false
+        if teardownRequested {
+            let engine = audioEngine
+            let removeTap = inputTapInstalled
+            let callbackGroup = activeTapCallbacks
+            inputTapInstalled = false
+            lock.unlock()
+
+            stopEngine(engine, removeTap: removeTap)
+            callbackGroup.wait()
+            converterLock.lock()
+            preRollBuffer.reset()
+            neuralDenoiser?.reset()
+            neuralVAD?.reset()
+            converterLock.unlock()
+
+            lock.lock()
+            releaseGraphLocked()
+            releasedGraph = true
+        }
+
+        let cancelled = session.map { cancelledDeliveryGeneration == $0 } ?? false
+        let warmGeneration = warmupGeneration
+        finishTransitionLocked()
+        lock.unlock()
+
+        if warmAfterwards && !releasedGraph {
+            // Stop uninitializes the graph; prepare it again off the hot path.
+            warm(generation: warmGeneration)
+        }
+        return cancelled
+    }
+
+    /// Caller must hold `lock`. Any teardown or linger release requested during
+    /// the transition has been satisfied by its owner at this point.
+    private func finishTransitionLocked() {
+        teardownRequested = false
+        lingerReleaseRequested = false
+        // Queued deliveries of an invalidated session stay stale after the marker
+        // is cleared, because invalidation already advanced `deliveryGeneration`.
+        cancelledDeliveryGeneration = nil
+        isStopping = false
+        // Leaving under `lock` ties the group to this transition: a waiter
+        // registered while `isStopping` was true can never wait for a later one.
+        transitionCompletion.leave()
     }
 
     private func enqueueReadyChunks(
@@ -516,12 +659,20 @@ public class AudioRecorder: NSObject {
         lingerTimer?.cancel()
         lingerTimer = nil
         lingerPolicy.clear()
-        guard isLingering, !recordingState, !isStopping else {
+        if isStopping {
+            // The running transition owns the engine; a stop finishing right now
+            // must not commit a linger that has just been released.
+            lingerReleaseRequested = true
+            lock.unlock()
+            return
+        }
+        guard isLingering, !recordingState else {
             isLingering = false
             lock.unlock()
             return
         }
         isLingering = false
+        beginTransitionLocked()
         let engine = audioEngine
         let callbackGroup = activeTapCallbacks
         lock.unlock()
@@ -531,7 +682,7 @@ public class AudioRecorder: NSObject {
         converterLock.lock()
         preRollBuffer.reset()
         converterLock.unlock()
-        warm()
+        endTransition(warmAfterwards: true)
     }
 
     private func stopStallWatchdogLocked() {
@@ -659,7 +810,10 @@ public class AudioRecorder: NSObject {
         lock.lock()
         let generation = warmupGeneration
         lock.unlock()
+        warm(generation: generation)
+    }
 
+    private func warm(generation: UInt64) {
         warmupQueue.async { [weak self] in
             guard let self else { return }
             self.prewarmNeuralModelsIfNeeded()
@@ -1242,33 +1396,81 @@ public class AudioRecorder: NSObject {
 
     // MARK: - Kayıt Durdurma ve Donanımı Anında Serbest Bırakma
 
-    public func stop() -> (data: Data?, duration: Double) {
-        lock.lock()
-        guard recordingState, !isStopping else {
-            lock.unlock()
-            return (nil, 0.0)
-        }
+    /// Values captured on the caller's thread when a stop is reserved. The
+    /// background finalizer therefore never reads mutable app configuration, and
+    /// it keeps the session identity even if a cancel advances the generation.
+    private struct StopReservation {
+        let duration: Double
+        let generation: UInt64
+        let lingerSeconds: Double
+        let preRollEnabled: Bool
+    }
 
-        let duration = CFAbsoluteTimeGetCurrent() - startTime
+    /// Reserves the active recording for exactly one stop owner. While the
+    /// reservation is held `start()` fails, so a new session cannot overlap it.
+    private func reserveStop() -> StopReservation? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard recordingState, !isStopping else { return nil }
         recordingState = false
-        isStopping = true
+        beginTransitionLocked()
         stopStallWatchdogLocked()
+        let config = ConfigManager.shared.config
+        return StopReservation(
+            duration: max(0.0, CFAbsoluteTimeGetCurrent() - startTime),
+            generation: deliveryGeneration,
+            lingerSeconds: Self.isRunningTests ? 0.0 : Double(max(0, config.keep_microphone_warm_seconds)),
+            preRollEnabled: !Self.isRunningTests && config.enable_pre_roll_buffer
+        )
+    }
+
+    /// Stops capture and finalizes the WAV away from the caller's thread.
+    /// The stop reservation is made synchronously so another recording cannot
+    /// start while this request is waiting for its worker to run.
+    /// Completion is always delivered on the main queue.
+    public func stopAsync(completion: @escaping (Data?, Double) -> Void) {
+        guard let reservation = reserveStop() else {
+            DispatchQueue.main.async { completion(nil, 0.0) }
+            return
+        }
+        // The reserved transition must always end, so the worker retains the
+        // recorder instead of capturing it weakly.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = self.finishStop(reservation)
+            DispatchQueue.main.async {
+                completion(result.data, result.duration)
+            }
+        }
+    }
+
+    public func stop() -> (data: Data?, duration: Double) {
+        guard let reservation = reserveStop() else { return (nil, 0.0) }
+        return finishStop(reservation)
+    }
+
+    /// Runs the stop transition held by `reservation`. The transition ends as
+    /// soon as the session is drained; WAV preparation only touches local data,
+    /// so neither a new recording nor a cancel has to wait for it.
+    private func finishStop(_ reservation: StopReservation) -> (data: Data?, duration: Double) {
+        let generation = reservation.generation
+        // The route only matters when lingering is enabled; skip the CoreAudio query otherwise.
+        let isBluetoothRoute = reservation.lingerSeconds > 0 && Self.isDefaultInputBluetooth()
+
+        lock.lock()
         let flushedOverloads = overloadTracker.flush()
-        let configuredLinger = Self.isRunningTests ? 0.0 : Double(max(0, ConfigManager.shared.config.keep_microphone_warm_seconds))
-        lingerPolicy.lingerSeconds = configuredLinger
+        lingerPolicy.lingerSeconds = reservation.lingerSeconds
         let lingerWindow = lingerPolicy.markCaptureEnded(
             at: ProcessInfo.processInfo.systemUptime,
-            isBluetoothRoute: Self.isDefaultInputBluetooth()
+            isBluetoothRoute: isBluetoothRoute
         )
         let shouldLingerEngine = !voiceProcessingActive && lingerWindow != nil && (audioEngine?.isRunning == true)
         let usedNeuralDenoiser = neuralDenoiserEnabledForRecording
         let boostEnabledForFlush = processingModeForRecording == .realtimeBoost
-        preRollEnabledForLinger = !Self.isRunningTests && ConfigManager.shared.config.enable_pre_roll_buffer
+        preRollEnabledForLinger = reservation.preRollEnabled
         neuralDenoiserEnabledForRecording = false
         neuralVADEnabledForRecording = false
         let engine = audioEngine
         let callbackGroup = activeTapCallbacks
-        let generation = deliveryGeneration
         lock.unlock()
 
         if flushedOverloads > 0 {
@@ -1310,35 +1512,21 @@ public class AudioRecorder: NSObject {
         let remainingChunk = unconsumedAccumulatedPCM()
         let fullPCM = bufferedPCMData
         let processingMode = processingModeForRecording
-
-        chunkCallback = nil
-        firstAudioBufferCallback = nil
-        accumulatedPCM = Data()
-        accumulatedPCMOffset = 0
-        bufferedPCMData = Data()
-        currentPower = -160.0
-        currentSpeechProbability = nil
-        processingModeForRecording = .none
-        hasDeliveredInitialStreamingChunk = false
-        activeTapCallbacks = DispatchGroup()
-        isLingering = shouldLingerEngine
-        isStopping = false
-        cancelledDeliveryGeneration = nil
-        if shouldLingerEngine, let lingerWindow {
-            scheduleLingerExpirationLocked(after: lingerWindow)
-        }
+        resetSessionStateLocked()
         lock.unlock()
 
-        // Hazır bloklar flush edildikten sonra kalan son parçayı ilet.
+        // Hazır bloklar flush edildikten sonra kalan son parçayı ilet. A cancelled
+        // session has a stale generation, so the delivery itself drops the chunk.
         if let cb = remainingCallback {
             deliverRemainingChunk(remainingChunk, callback: cb, generation: generation)
         }
 
-        if !shouldLingerEngine {
-            // Stop graph'ı uninitialize eder; sonraki tuş basışından önce arka planda
-            // yeniden prepare ederek warm-start durumunu geri kur.
-            warm()
-        }
+        let cancelled = endTransition(
+            session: generation,
+            lingerWindow: shouldLingerEngine ? lingerWindow : nil,
+            warmAfterwards: true
+        )
+        guard !cancelled else { return (nil, reservation.duration) }
 
         let preparation = Self.prepareRecordingPCM(
             fullPCM,
@@ -1358,56 +1546,99 @@ public class AudioRecorder: NSObject {
 
         // Tamamlanmış kayıt, sessiz olsa bile geçerli bir WAV sonucudur.
         // Gönderim/sessizlik kararı kullanıcı akışını yöneten AppDelegate'e aittir.
-        return (Self.finalizeRecordingPCM(finalizedPCM), duration)
+        return (Self.finalizeRecordingPCM(finalizedPCM), reservation.duration)
     }
 
     public func cancel() {
+        performCancel(asynchronously: false, completion: nil)
+    }
+
+    /// Cancels capture without blocking the caller (normally the main thread).
+    /// Recorder state is reserved synchronously so a new recording cannot race
+    /// it; completion runs on the main queue once the recorder is idle again.
+    public func cancelAsync(completion: @escaping () -> Void) {
+        performCancel(asynchronously: true, completion: completion)
+    }
+
+    private func performCancel(asynchronously: Bool, completion: (() -> Void)?) {
         lock.lock()
         lingerTimer?.cancel()
         lingerTimer = nil
-        isLingering = false
         lingerPolicy.clear()
-        guard recordingState, !isStopping else {
+
+        if isStopping {
+            // Another transition owns the engine. Invalidate its session so the
+            // owner discards it and never commits a linger, and let that owner
+            // finish instead of stopping the engine concurrently. A synchronous
+            // cancel does not wait: it may run inside a callback the owner drains.
+            invalidateCurrentDeliveryLocked()
+            if asynchronously {
+                // Registered under `lock`, so it fires exactly when this owner ends.
+                transitionCompletion.notify(queue: .main) { completion?() }
+                lock.unlock()
+            } else {
+                lock.unlock()
+                completion?()
+            }
+            return
+        }
+
+        let wasRecording = recordingState
+        let wasLingering = isLingering
+        isLingering = false
+        guard wasRecording || wasLingering else {
             lock.unlock()
+            if asynchronously {
+                DispatchQueue.main.async { completion?() }
+            } else {
+                completion?()
+            }
             return
         }
 
         recordingState = false
-        isStopping = true
+        beginTransitionLocked()
         stopStallWatchdogLocked()
-        cancelledDeliveryGeneration = deliveryGeneration
+        if wasRecording {
+            invalidateCurrentDeliveryLocked()
+        }
         let engine = audioEngine
         let callbackGroup = activeTapCallbacks
         lock.unlock()
 
-        stopEngine(engine, removeTap: false)
-        callbackGroup.wait()
-        converterLock.lock()
-        preRollBuffer.reset()
-        neuralDenoiser?.reset()
-        neuralVAD?.reset()
-        converterLock.unlock()
-        // Cancel edilen oturumun daha önce kuyruğa alınmış blokları teslim
-        // edilmez; kuyruk yine de boşaltılarak yeni oturuma sarkmaları engellenir.
-        flushChunkDeliveryQueue()
+        // The reserved transition must always end, so the cleanup retains the recorder.
+        let cleanup = {
+            self.stopEngine(engine, removeTap: false)
+            callbackGroup.wait()
 
-        lock.lock()
-        chunkCallback = nil
-        firstAudioBufferCallback = nil
-        accumulatedPCM = Data()
-        accumulatedPCMOffset = 0
-        bufferedPCMData = Data()
-        currentPower = -160.0
-        currentSpeechProbability = nil
-        processingModeForRecording = .none
-        neuralDenoiserEnabledForRecording = false
-        neuralVADEnabledForRecording = false
-        hasDeliveredInitialStreamingChunk = false
-        activeTapCallbacks = DispatchGroup()
-        isStopping = false
-        cancelledDeliveryGeneration = nil
-        lock.unlock()
-        warm()
+            self.converterLock.lock()
+            self.preRollBuffer.reset()
+            if wasRecording {
+                self.neuralDenoiser?.reset()
+                self.neuralVAD?.reset()
+            }
+            self.converterLock.unlock()
+
+            if wasRecording {
+                // Queued chunks are generation-invalidated above; drain the serial
+                // delivery queue before clearing the old callback and PCM buffers.
+                self.flushChunkDeliveryQueue()
+                self.lock.lock()
+                self.resetSessionStateLocked()
+                self.lock.unlock()
+            }
+            self.endTransition(warmAfterwards: true)
+        }
+
+        if asynchronously {
+            DispatchQueue.global(qos: .userInitiated).async {
+                cleanup()
+                DispatchQueue.main.async { completion?() }
+            }
+        } else {
+            cleanup()
+            completion?()
+        }
     }
 
     /// Ses motorunu tamamen kapatır, donanım tap'ini söker ve kaynakları serbest bırakır.
@@ -1419,34 +1650,28 @@ public class AudioRecorder: NSObject {
         lingerPolicy.clear()
         warmupGeneration &+= 1
         guard !isStopping else {
+            // The transition owner releases the graph before it ends. A stop that
+            // is finishing keeps its audio: teardown frees hardware, it is not a cancel.
+            teardownRequested = true
             lock.unlock()
             return
         }
 
         let engine = audioEngine
-        let hasResources = recordingState || engine != nil
-        guard hasResources else {
-            audioConverter = nil
-            conversionBuffer = nil
-            preparedHardwareFormat = nil
-            voiceProcessingActive = false
-            inputTapInstalled = false
-            chunkCallback = nil
-            firstAudioBufferCallback = nil
-            accumulatedPCM = Data()
-            accumulatedPCMOffset = 0
-            bufferedPCMData = Data()
-            currentPower = -160.0
-            processingModeForRecording = .none
-            hasDeliveredInitialStreamingChunk = false
+        let wasRecording = recordingState
+        guard wasRecording || engine != nil else {
+            releaseGraphLocked()
+            resetSessionStateLocked()
             lock.unlock()
             return
         }
 
         recordingState = false
-        isStopping = true
+        beginTransitionLocked()
         stopStallWatchdogLocked()
-        cancelledDeliveryGeneration = deliveryGeneration
+        if wasRecording {
+            invalidateCurrentDeliveryLocked()
+        }
         let callbackGroup = activeTapCallbacks
         let removeTap = inputTapInstalled
         inputTapInstalled = false
@@ -1462,26 +1687,10 @@ public class AudioRecorder: NSObject {
         flushChunkDeliveryQueue()
 
         lock.lock()
-        audioEngine = nil
-        audioConverter = nil
-        conversionBuffer = nil
-        preparedHardwareFormat = nil
-        voiceProcessingActive = false
-        chunkCallback = nil
-        firstAudioBufferCallback = nil
-        accumulatedPCM = Data()
-        accumulatedPCMOffset = 0
-        bufferedPCMData = Data()
-        currentPower = -160.0
-        currentSpeechProbability = nil
-        processingModeForRecording = .none
-        neuralDenoiserEnabledForRecording = false
-        neuralVADEnabledForRecording = false
-        hasDeliveredInitialStreamingChunk = false
-        activeTapCallbacks = DispatchGroup()
-        isStopping = false
-        cancelledDeliveryGeneration = nil
+        releaseGraphLocked()
+        resetSessionStateLocked()
         lock.unlock()
+        endTransition(warmAfterwards: false)
 
         if engine != nil {
             print("[AudioRecorder] 💤 Ses motoru ve donanım serbest bırakıldı.")

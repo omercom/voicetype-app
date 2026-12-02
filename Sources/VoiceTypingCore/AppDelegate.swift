@@ -526,7 +526,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let isRecording = AudioRecorder.shared.isRecording
-        if isTranscribing || isFinishingRecord {
+        let isRecorderStopping = AudioRecorder.shared.isStoppingRecording
+        if isTranscribing || isFinishingRecord || isRecorderStopping {
             toggleRecordMenuItem?.title = "⏳ Deşifre ediliyor..."
             toggleRecordMenuItem?.isEnabled = false
         } else if isRecording {
@@ -537,7 +538,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             toggleRecordMenuItem?.isEnabled = true
         }
 
-        if !isRecording && !isTranscribing && !isFinishingRecord && revertStatusTimer == nil {
+        if !isRecording && !isRecorderStopping && !isTranscribing && !isFinishingRecord && revertStatusTimer == nil {
             statusMenuItem?.title = dictationReadinessMessage().map { "Durum: \($0)" } ?? readyMenuText
         }
         refreshRecoveryMenu()
@@ -559,7 +560,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleRecordAction() {
         if isPreparingRecord {
             cancelPendingRecordStart(reason: "menuStop")
-        } else if AudioRecorder.shared.isRecording || isFinishingRecord {
+        } else if AudioRecorder.shared.isRecording || AudioRecorder.shared.isStoppingRecording || isFinishingRecord {
             handleRecordStop(duration: AudioRecorder.shared.currentRecordingDuration())
         } else {
             handleRecordStart()
@@ -588,7 +589,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             handleRecordStop(duration: AudioRecorder.shared.currentRecordingDuration())
             return "stopping"
         }
-        return isTranscribing || isFinishingRecord ? "finishing" : "idle"
+        return isTranscribing || isFinishingRecord || AudioRecorder.shared.isStoppingRecording ? "finishing" : "idle"
     }
 
     func openAutomationSettings() {
@@ -727,7 +728,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var isDictationActive: Bool {
-        isPreparingRecord || isTranscribing || isFinishingRecord || AudioRecorder.shared.isRecording
+        isPreparingRecord || isTranscribing || isFinishingRecord || AudioRecorder.shared.isRecording || AudioRecorder.shared.isStoppingRecording
     }
 
     private func setupKeyListener() {
@@ -764,7 +765,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
 
             // Menü çubuğundaki sabit premium waveform ikonu bozulmaz.
             self.statusMenuItem?.title = menuText
-            if self.isTranscribing || self.isFinishingRecord {
+            if self.isTranscribing || self.isFinishingRecord || AudioRecorder.shared.isStoppingRecording {
                 self.toggleRecordMenuItem?.title = "⏳ Deşifre ediliyor..."
                 self.toggleRecordMenuItem?.isEnabled = false
             } else if AudioRecorder.shared.isRecording {
@@ -916,7 +917,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         expectedTargetBundleIdentifier: String? = nil
     ) {
         let handlerEnteredAt = ProcessInfo.processInfo.systemUptime
-        guard !isPreparingRecord, !isTranscribing, !isFinishingRecord, !AudioRecorder.shared.isRecording else { return }
+        guard !isPreparingRecord,
+              !isTranscribing,
+              !isFinishingRecord,
+              !AudioRecorder.shared.isRecording,
+              !AudioRecorder.shared.isStoppingRecording else { return }
         let config = Self.dictationConfig(ConfigManager.shared.config, shortcutKind: shortcutKind)
         activeDictationConfig = config
         liveTranslation?.cancel()
@@ -1255,8 +1260,13 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         activeStartLatencyTrace?.finish(reason: "stop")
         activeStartLatencyTrace = nil
 
-        // Çok kısa basma - kazara dokunma
+        let generation = pendingRecordStartGeneration
+
+        // Çok kısa basma - kazara dokunma. Stop/finalizasyon da arka planda
+        // tamamlanır; yeni bir kayıt recorder rezervasyonu kalkana kadar başlamaz.
         guard duration >= config.min_record_duration else {
+            isFinishingRecord = true
+            setStatus(title: "⏳ Kayıt kapatılıyor...", menuText: "Durum: Kayıt kapatılıyor...")
             liveTranslation?.cancel()
             liveTranslation = nil
             activeDictationConfig = nil
@@ -1267,11 +1277,17 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             currentLiveSession?.cancel()
             currentLiveSession = nil
             lastRecordedAudioData = nil
-            SystemAudioManager.shared.restoreAfterDictation()
-            BackgroundAudioController.shared.handleDictationEnded(config: config)
-            _ = AudioRecorder.shared.stop()
-            RecordingHUD.shared.showNotice(message: "Kayıt çok kısa")
-            setStatus(title: "ℹ️", menuText: "Kayıt çok kısa — tekrar deneyin", revertAfter: 1.5)
+
+            AudioRecorder.shared.stopAsync { [weak self] _, _ in
+                guard let self,
+                      self.isFinishingRecord,
+                      self.pendingRecordStartGeneration == generation else { return }
+                self.isFinishingRecord = false
+                SystemAudioManager.shared.restoreAfterDictation()
+                BackgroundAudioController.shared.handleDictationEnded(config: config)
+                RecordingHUD.shared.showNotice(message: "Kayıt çok kısa")
+                self.setStatus(title: "ℹ️", menuText: "Kayıt çok kısa — tekrar deneyin", revertAfter: 1.5)
+            }
             return
         }
 
@@ -1284,60 +1300,65 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         RecordingHUD.shared.showTranscribing()
 
         postRollWorkItem?.cancel()
-        let generation = pendingRecordStartGeneration
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self = self, self.isFinishingRecord else { return }
-            self.isFinishingRecord = false
+            guard let self = self,
+                  self.isFinishingRecord,
+                  self.pendingRecordStartGeneration == generation else { return }
             stopTrace.mark(.postRollFinished)
 
-            // Mikrofon kaydını durdur ve kalan tüm PCM verisini akıt
-            let (data, actualDuration) = AudioRecorder.shared.stop()
-            stopTrace.mark(.recorderStopped)
+            // Mikrofon kaydını ve kalan PCM finalizasyonunu ana thread dışında tamamla.
+            AudioRecorder.shared.stopAsync { [weak self] data, actualDuration in
+                guard let self = self,
+                      self.isFinishingRecord,
+                      self.pendingRecordStartGeneration == generation else { return }
+                stopTrace.mark(.recorderStopped)
+                self.isFinishingRecord = false
 
-            // Mikrofon sustuktan sonra ana ses çıkışını geri aç ve bitiş sesini çal
-            SystemAudioManager.shared.restoreAfterDictation()
-            SoundManager.shared.playStop()
+                // Mikrofon sustuktan sonra ana ses çıkışını geri aç ve bitiş sesini çal
+                SystemAudioManager.shared.restoreAfterDictation()
+                SoundManager.shared.playStop()
 
-            guard actualDuration >= config.min_record_duration,
-                  let audioData = data,
-                  Self.shouldSubmitRecording(audioData) else {
-                // Tamamlanmış fakat gerçek konuşma içermeyen kayıt sağlayıcıya gönderilmez.
-                self.liveTranslation?.cancel()
-                self.liveTranslation = nil
-                self.activeDictationConfig = nil
-                self.deliveryGate.finish()
-                self.activeAccessibilityLease?.end()
-                self.activeAccessibilityLease = nil
-                self.currentLiveSession?.cancel()
-                self.currentLiveSession = nil
-                self.activeTargetContext = nil
-                self.lastRecordedAudioData = nil
-                BackgroundAudioController.shared.handleDictationEnded(config: config)
-                stopTrace.finish(reason: "noSpeech")
-                RecordingHUD.shared.showNotice(message: "Ses algılanmadı · Tekrar deneyin")
-                self.setStatus(title: "🔇", menuText: "Ses algılanmadı — tekrar deneyin", revertAfter: 1.8)
-                return
-            }
+                guard actualDuration >= config.min_record_duration,
+                      let audioData = data,
+                      Self.shouldSubmitRecording(audioData) else {
+                    // Tamamlanmış fakat gerçek konuşma içermeyen kayıt sağlayıcıya gönderilmez.
+                    self.liveTranslation?.cancel()
+                    self.liveTranslation = nil
+                    self.activeDictationConfig = nil
+                    self.deliveryGate.finish()
+                    self.activeAccessibilityLease?.end()
+                    self.activeAccessibilityLease = nil
+                    self.currentLiveSession?.cancel()
+                    self.currentLiveSession = nil
+                    self.activeTargetContext = nil
+                    self.lastRecordedAudioData = nil
+                    BackgroundAudioController.shared.handleDictationEnded(config: config)
+                    stopTrace.finish(reason: "noSpeech")
+                    RecordingHUD.shared.showNotice(message: "Ses algılanmadı · Tekrar deneyin")
+                    self.setStatus(title: "🔇", menuText: "Ses algılanmadı — tekrar deneyin", revertAfter: 1.8)
+                    return
+                }
 
-            self.lastRecordedAudioData = audioData
-            self.activeRecoveryID = DictationRecoveryAudioStore.shared.saveRecording(wavData: audioData)
+                self.lastRecordedAudioData = audioData
+                self.activeRecoveryID = DictationRecoveryAudioStore.shared.saveRecording(wavData: audioData)
 
-            if let liveSession = self.currentLiveSession {
+                if let liveSession = self.currentLiveSession {
+                    self.isTranscribing = true
+                    stopTrace.mark(.providerRequestSent)
+                    liveSession.finishAudio()
+                    return
+                }
+
+                guard let attempt = self.deliveryGate.currentAttempt(generation) else { return }
                 self.isTranscribing = true
                 stopTrace.mark(.providerRequestSent)
-                liveSession.finishAudio()
-                return
-            }
-
-            guard let attempt = self.deliveryGate.currentAttempt(generation) else { return }
-            self.isTranscribing = true
-            stopTrace.mark(.providerRequestSent)
-            Transcriber.shared.transcribe(
-                audioData: audioData,
-                config: config,
-                targetContext: self.activeTargetContext
-            ) { [weak self] result in
-                self?.handleTranscriptionResult(result: result, config: config, generation: generation, attempt: attempt)
+                Transcriber.shared.transcribe(
+                    audioData: audioData,
+                    config: config,
+                    targetContext: self.activeTargetContext
+                ) { [weak self] result in
+                    self?.handleTranscriptionResult(result: result, config: config, generation: generation, attempt: attempt)
+                }
             }
         }
 
@@ -1717,12 +1738,13 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         // Recorder cancel önce tamamlanır; böylece tap'ten üretilmiş ve sıraya
         // alınmış son PCM blokları, canlı oturum kapatılmadan önce güvenle
         // tüketilir (cancel akışında teslim edilmez ama yarışamaz).
-        AudioRecorder.shared.cancel()
+        AudioRecorder.shared.cancelAsync {
+            SystemAudioManager.shared.restoreAfterDictation()
+            BackgroundAudioController.shared.handleDictationEnded(config: ConfigManager.shared.config)
+        }
         currentLiveSession?.cancel()
         currentLiveSession = nil
         lastRecordedAudioData = nil
-        SystemAudioManager.shared.restoreAfterDictation()
-        BackgroundAudioController.shared.handleDictationEnded(config: ConfigManager.shared.config)
         Transcriber.shared.cancel()
         isTranscribing = false
         SoundManager.shared.playCancel()

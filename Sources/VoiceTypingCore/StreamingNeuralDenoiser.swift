@@ -37,6 +37,7 @@ public final class StreamingNeuralDenoiser {
     private var fftReal: [Float]
     private var fftImag: [Float]
     private var synthFrame: [Float]
+    private var hopOutput: [Float]
 
     private var hasPrimedFirstHop = false
     private var totalInputSamples = 0
@@ -102,6 +103,7 @@ public final class StreamingNeuralDenoiser {
         self.fftReal = [Float](repeating: 0, count: Self.hopSize)
         self.fftImag = [Float](repeating: 0, count: Self.hopSize)
         self.synthFrame = [Float](repeating: 0, count: Self.fftSize)
+        self.hopOutput = [Float](repeating: 0, count: Self.hopSize)
 
         resetCaches()
     }
@@ -329,14 +331,13 @@ public final class StreamingNeuralDenoiser {
         }
 
         let invScale: Float = 1.0 / Float(Self.fftSize)
-        var hopOut = [Float](repeating: 0, count: Self.hopSize)
         for i in 0..<Self.hopSize {
             let firstHalf = synthFrame[i] * invScale * window[i]
             let secondHalf = synthFrame[Self.hopSize + i] * invScale * window[Self.hopSize + i]
-            hopOut[i] = olaTail[i] + firstHalf
+            hopOutput[i] = olaTail[i] + firstHalf
             olaTail[i] = secondHalf
         }
-        return hopOut
+        return hopOutput
     }
 
     private func scaleRawFFTForInverse() {

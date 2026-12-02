@@ -19,6 +19,8 @@ public final class NeuralSpeechVAD {
     private var vadState: MLMultiArray
     private var context: [Float]
     private var pendingSamples: [Float]
+    private var pendingSamplesOffset: Int
+    private var frameBuffer: [Float]
 
     public private(set) var latestProbability: Float?
 
@@ -51,6 +53,8 @@ public final class NeuralSpeechVAD {
         self.context = [Float](repeating: 0, count: Self.contextSamples)
         self.pendingSamples = []
         self.pendingSamples.reserveCapacity(Self.frameSamples * 4)
+        self.pendingSamplesOffset = 0
+        self.frameBuffer = [Float](repeating: 0, count: Self.frameSamples)
         zeroStateArray(self.vadState)
     }
 
@@ -61,6 +65,7 @@ public final class NeuralSpeechVAD {
             context[i] = 0
         }
         pendingSamples.removeAll(keepingCapacity: true)
+        pendingSamplesOffset = 0
         latestProbability = nil
     }
 
@@ -76,7 +81,7 @@ public final class NeuralSpeechVAD {
         pcm16Data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return }
             let scale: Float = 1.0 / 32768.0
-            pendingSamples.reserveCapacity(pendingSamples.count + sampleCount)
+            // Let Array's geometric growth policy amortize repeated audio appends.
             for i in 0..<sampleCount {
                 let raw = base.loadUnaligned(fromByteOffset: i * MemoryLayout<Int16>.size, as: Int16.self)
                 pendingSamples.append(Float(Int16(littleEndian: raw)) * scale)
@@ -84,27 +89,32 @@ public final class NeuralSpeechVAD {
         }
 
         var maxProbInChunk: Float?
-        var consumed = 0
-        while pendingSamples.count - consumed >= Self.frameSamples {
-            let start = consumed
-            let end = start + Self.frameSamples
-            if let prob = runFrame(Array(pendingSamples[start..<end])) {
-                latestProbability = prob
-                if let currentMax = maxProbInChunk {
-                    maxProbInChunk = max(currentMax, prob)
-                } else {
-                    maxProbInChunk = prob
+        while pendingSamples.count - pendingSamplesOffset >= Self.frameSamples {
+            pendingSamples.withUnsafeBufferPointer { source in
+                frameBuffer.withUnsafeMutableBufferPointer { destination in
+                    destination.baseAddress!.update(
+                        from: source.baseAddress!.advanced(by: pendingSamplesOffset),
+                        count: Self.frameSamples
+                    )
                 }
             }
-            consumed = end
+
+            if let probability = runFrame(frameBuffer) {
+                latestProbability = probability
+                maxProbInChunk = max(maxProbInChunk ?? 0, probability)
+            }
+            pendingSamplesOffset += Self.frameSamples
         }
 
-        if consumed > 0 {
-            if consumed == pendingSamples.count {
-                pendingSamples.removeAll(keepingCapacity: true)
-            } else {
-                pendingSamples.removeFirst(consumed)
-            }
+        // Keep consumed samples as a logical prefix until compaction is worthwhile.
+        // This avoids Array slicing and O(n) removeFirst on every 32 ms frame.
+        if pendingSamplesOffset == pendingSamples.count {
+            pendingSamples.removeAll(keepingCapacity: true)
+            pendingSamplesOffset = 0
+        } else if pendingSamplesOffset >= Self.frameSamples * 4,
+                  pendingSamplesOffset * 2 >= pendingSamples.count {
+            pendingSamples.removeSubrange(0..<pendingSamplesOffset)
+            pendingSamplesOffset = 0
         }
 
         return maxProbInChunk ?? latestProbability

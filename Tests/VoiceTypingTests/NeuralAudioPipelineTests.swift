@@ -72,6 +72,41 @@ final class NeuralAudioPipelineTests: XCTestCase {
         XCTAssertLessThan(maxErr, 1e-5)
     }
 
+    func testNeuralVADChunkingMatchesSinglePassProcessing() throws {
+        let singlePassVAD = try XCTUnwrap(NeuralSpeechVAD.loadBundled())
+        let chunkedVAD = try XCTUnwrap(NeuralSpeechVAD.loadBundled())
+
+        let sampleCount = 8_731
+        var pcm = Data()
+        pcm.reserveCapacity(sampleCount * MemoryLayout<Int16>.size)
+        for index in 0..<sampleCount {
+            let time = Float(index) / Float(NeuralSpeechVAD.sampleRate)
+            let signal = 0.22 * sin(2 * Float.pi * 220 * time)
+                + 0.11 * sin(2 * Float.pi * 1_100 * time)
+            var sample = Int16((signal * 32_767).rounded()).littleEndian
+            withUnsafeBytes(of: &sample) { pcm.append(contentsOf: $0) }
+        }
+
+        let singlePassProbability = try XCTUnwrap(singlePassVAD.processPCM16(pcm))
+        let chunkSizes = [137, 1_024, 509, 2_048, 77, 683]
+        var chunkedMaximum: Float?
+        var offset = 0
+        var chunkIndex = 0
+        while offset < pcm.count {
+            let byteCount = min(chunkSizes[chunkIndex % chunkSizes.count] * MemoryLayout<Int16>.size,
+                                pcm.count - offset)
+            let probability = chunkedVAD.processPCM16(pcm.subdata(in: offset..<(offset + byteCount)))
+            if let probability {
+                chunkedMaximum = max(chunkedMaximum ?? 0, probability)
+            }
+            offset += byteCount
+            chunkIndex += 1
+        }
+
+        let chunkedProbability = try XCTUnwrap(chunkedMaximum)
+        XCTAssertEqual(chunkedProbability, singlePassProbability, accuracy: 1e-6)
+    }
+
     // MARK: - Bundled CoreML Models
 
     func testBundledCoreMLModelsLoadAndRun() {
