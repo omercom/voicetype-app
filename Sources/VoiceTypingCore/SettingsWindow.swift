@@ -158,6 +158,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var micProcessingPopUp: NSPopUpButton!
     private var highPassFilterCheckbox: NSButton!
     private var neuralDenoiserCheckbox: NSButton!
+    private var neuralDenoiserModelPopUp: NSPopUpButton!
     private var neuralVADCheckbox: NSButton!
     private var preRollBufferCheckbox: NSButton!
     private var micHardwareReadoutLabel: NSTextField!
@@ -1942,7 +1943,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let container = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 615))
+        let container = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 648))
         scrollView.documentView = container
 
         // 1. MİKROFON İZNİ
@@ -2097,19 +2098,30 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(highPassFilterCheckbox)
 
         neuralDenoiserCheckbox = NSButton(
-            checkboxWithTitle: "Sinirsel Gürültü Temizleyici (CoreML GTCRN · Fan & Klavye Temizleme)",
+            checkboxWithTitle: "Sinirsel Gürültü Temizleyici (CoreML · Kafe, Trafik, Fan & Klavye)",
             target: self,
-            action: #selector(checkboxChanged(_:))
+            action: #selector(neuralDenoiserToggleChanged(_:))
         )
         neuralDenoiserCheckbox.frame = NSRect(x: 175, y: 425, width: 440, height: 18)
         container.addSubview(neuralDenoiserCheckbox)
+
+        neuralDenoiserModelPopUp = NSPopUpButton(frame: NSRect(x: 193, y: 447, width: 422, height: 24), pullsDown: false)
+        neuralDenoiserModelPopUp.controlSize = .small
+        neuralDenoiserModelPopUp.font = NSFont.systemFont(ofSize: 11.5)
+        neuralDenoiserModelPopUp.addItem(withTitle: "DPDFNet (fast-dpdfnet · Önerilen · Kafe, Trafik & Fan · ~1% CPU)")
+        neuralDenoiserModelPopUp.lastItem?.representedObject = "dpdfnet"
+        neuralDenoiserModelPopUp.addItem(withTitle: "GTCRN (Ultra Hafif · 520 KB · 16 ms Gecikme)")
+        neuralDenoiserModelPopUp.lastItem?.representedObject = "gtcrn"
+        neuralDenoiserModelPopUp.target = self
+        neuralDenoiserModelPopUp.action = #selector(neuralDenoiserModelChanged(_:))
+        container.addSubview(neuralDenoiserModelPopUp)
 
         neuralVADCheckbox = NSButton(
             checkboxWithTitle: "Sinirsel İnsan Sesi Algılama (CoreML Silero VAD · Gürültüde Doğru Tetik)",
             target: self,
             action: #selector(checkboxChanged(_:))
         )
-        neuralVADCheckbox.frame = NSRect(x: 175, y: 447, width: 440, height: 18)
+        neuralVADCheckbox.frame = NSRect(x: 175, y: 478, width: 440, height: 18)
         container.addSubview(neuralVADCheckbox)
 
         preRollBufferCheckbox = NSButton(
@@ -2117,21 +2129,21 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             target: self,
             action: #selector(checkboxChanged(_:))
         )
-        preRollBufferCheckbox.frame = NSRect(x: 175, y: 469, width: 440, height: 18)
+        preRollBufferCheckbox.frame = NSRect(x: 175, y: 500, width: 440, height: 18)
         container.addSubview(preRollBufferCheckbox)
 
-        let gainLabel = createSectionLabel(text: "Donanım Kazancı", y: 499)
+        let gainLabel = createSectionLabel(text: "Donanım Kazancı", y: 530)
         container.addSubview(gainLabel)
 
         micHardwareReadoutLabel = NSTextField(wrappingLabelWithString: "Mikrofon donanım bilgisi taranıyor...")
-        micHardwareReadoutLabel.frame = NSRect(x: 175, y: 496, width: 280, height: 34)
+        micHardwareReadoutLabel.frame = NSRect(x: 175, y: 527, width: 280, height: 34)
         micHardwareReadoutLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         micHardwareReadoutLabel.textColor = .secondaryLabelColor
         micHardwareReadoutLabel.maximumNumberOfLines = 2
         micHardwareReadoutLabel.lineBreakMode = .byTruncatingMiddle
         container.addSubview(micHardwareReadoutLabel)
 
-        optimizeMicGainButton = NSButton(frame: NSRect(x: 462, y: 497, width: 153, height: 28))
+        optimizeMicGainButton = NSButton(frame: NSRect(x: 462, y: 528, width: 153, height: 28))
         optimizeMicGainButton.title = "Kazancı %75 Yap"
         optimizeMicGainButton.bezelStyle = .rounded
         optimizeMicGainButton.target = self
@@ -2139,14 +2151,14 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(optimizeMicGainButton)
 
         let dspNote = createNoteLabel(
-            text: "Standart mod AUHAL + 80 Hz HPF + yerel CoreML (GTCRN & Silero VAD) ile müziği bozmaz ve tamamen çevrimdışı çalışır.",
-            y: 538
+            text: "Standart mod AUHAL + 80 Hz HPF + yerel CoreML (DPDFNet & Silero VAD) ile müziği bozmaz ve tamamen çevrimdışı çalışır.",
+            y: 569
         )
-        dspNote.frame = NSRect(x: 175, y: 538, width: 440, height: 32)
+        dspNote.frame = NSRect(x: 175, y: 569, width: 440, height: 32)
         container.addSubview(dspNote)
 
         let tipLabel = NSTextField(labelWithString: "💡 İzinler tamamlandığında Sistem Ayarları gizlenir; açık işleriniz sonlandırılmaz.")
-        tipLabel.frame = NSRect(x: 175, y: 578, width: 440, height: 20)
+        tipLabel.frame = NSRect(x: 175, y: 609, width: 440, height: 20)
         tipLabel.font = NSFont.systemFont(ofSize: 10.5)
         tipLabel.textColor = .tertiaryLabelColor
         container.addSubview(tipLabel)
@@ -2659,6 +2671,14 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         }
         highPassFilterCheckbox.state = cfg.enable_high_pass_filter ? .on : .off
         neuralDenoiserCheckbox.state = cfg.enable_neural_denoiser ? .on : .off
+        let denoiserModel = NeuralDenoiserModel.resolve(cfg.neural_denoiser_model).rawValue
+        if let idx = (0..<neuralDenoiserModelPopUp.numberOfItems).first(where: {
+            (neuralDenoiserModelPopUp.item(at: $0)?.representedObject as? String) == denoiserModel
+        }) {
+            neuralDenoiserModelPopUp.selectItem(at: idx)
+        } else {
+            neuralDenoiserModelPopUp.selectItem(at: 0)
+        }
         neuralVADCheckbox.state = cfg.enable_neural_vad ? .on : .off
         preRollBufferCheckbox.state = cfg.enable_pre_roll_buffer ? .on : .off
         updateMicProcessingControls()
@@ -3163,20 +3183,36 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         }
     }
 
+    @objc private func neuralDenoiserToggleChanged(_ sender: NSButton) {
+        updateMicProcessingControls()
+        autoSave()
+    }
+
+    @objc private func neuralDenoiserModelChanged(_ sender: NSPopUpButton) {
+        updateMicProcessingControls()
+        autoSave()
+        if !AudioRecorder.shared.isRecording {
+            AudioRecorder.shared.warm()
+        }
+    }
+
     private func updateMicProcessingControls() {
         let selectedMode = (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? "auto"
         let isRaw = (selectedMode == "raw")
         let isAuto = (selectedMode == "auto")
+        let denoiserOn = (neuralDenoiserCheckbox?.state == .on)
         highPassFilterCheckbox?.isEnabled = !isRaw
         highPassFilterCheckbox?.toolTip = isRaw ? "Ham Mikrofon modunda 80 Hz HPF devre dışıdır." : nil
         neuralDenoiserCheckbox?.isEnabled = isAuto
+        neuralDenoiserModelPopUp?.isEnabled = isAuto && denoiserOn
         if selectedMode == "raw" {
             neuralDenoiserCheckbox?.toolTip = "Ham Mikrofon modunda stüdyo sinyali korunur; sinirsel temizleyici devre dışıdır."
         } else if selectedMode == "apple_voice_processing" {
-            neuralDenoiserCheckbox?.toolTip = "Apple Voice Processing zaten donanım gürültü bastırma uygular; çift işlemeyi önlemek için GTCRN devre dışıdır."
+            neuralDenoiserCheckbox?.toolTip = "Apple Voice Processing zaten donanım gürültü bastırma uygular; çift işlemeyi önlemek için sinirsel temizleyici devre dışıdır."
         } else {
-            neuralDenoiserCheckbox?.toolTip = "CoreML GTCRN (DNS3): 16 ms gecikmeyle fan, klima ve klavye gürültüsünü temizler; temiz konuşmayı bozmaz."
+            neuralDenoiserCheckbox?.toolTip = "Yerel CoreML gürültü temizleyici: DPDFNet (fast-dpdfnet) kafe/trafik/fan seslerini güçlü temizler; GTCRN ultra hafiftir."
         }
+        neuralDenoiserModelPopUp?.toolTip = "DPDFNet (2.4 MB, ~1% CPU): arka plan konuşması, trafik/korna ve fanda en yüksek netlik. GTCRN (520 KB): en düşük gecikme (16 ms)."
         neuralVADCheckbox?.toolTip = "CoreML Silero VAD v6: 32 ms karelerle insan sesini gürültüden ayırır ve tuş bırakma son-kuyruğunu akıllı yönetir."
         preRollBufferCheckbox?.toolTip = "Sıcak bekleme (linger) sırasında son 250 ms sesi tutarak kısayola basıldığında ilk hecenin kesilmesini önler."
     }
@@ -3401,6 +3437,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.microphone_processing_mode = (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? "auto"
             cfg.enable_high_pass_filter = (highPassFilterCheckbox?.state == .on)
             cfg.enable_neural_denoiser = (neuralDenoiserCheckbox?.state == .on)
+            cfg.neural_denoiser_model = (neuralDenoiserModelPopUp?.selectedItem?.representedObject as? String) ?? "dpdfnet"
             cfg.enable_neural_vad = (neuralVADCheckbox?.state == .on)
             cfg.enable_pre_roll_buffer = (preRollBufferCheckbox?.state == .on)
         }

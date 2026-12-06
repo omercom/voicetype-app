@@ -16,9 +16,10 @@ public class AudioRecorder: NSObject {
     private let highPassFilter = VoiceHighPassFilter(sampleRate: 48_000.0, cutoffHz: 80.0)
     private var preRollBuffer = PreRollRingBuffer(durationSeconds: PreRollRingBuffer.defaultDurationSeconds, sampleRate: 16_000)
     private var preRollEnabledForLinger = true
-    private var neuralDenoiser: StreamingNeuralDenoiser?
+    private var neuralDenoiser: (any NeuralAudioDenoiser)?
+    private var loadedNeuralDenoiserModel: NeuralDenoiserModel?
     private var neuralVAD: NeuralSpeechVAD?
-    private var neuralModelsLoaded = false
+    private var neuralVADLoaded = false
     private var neuralDenoiserEnabledForRecording = false
     private var neuralVADEnabledForRecording = false
     private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
@@ -791,16 +792,44 @@ public class AudioRecorder: NSObject {
 
     // MARK: - Kayıt Başlatma & Sıfır Gecikmeli Uyanma (Instant Warm Start)
 
-    /// CoreML ses modellerini (Silero VAD v6 + GTCRN Denoiser) bir kez belleğe yükler.
-    /// Arka planda `warm()` sırasında çağrıldığı için kısayola basıldığında sıfır yükleme gecikmesi sağlar.
+    /// CoreML ses modellerini (Silero VAD v6 + seçili DPDFNet/GTCRN temizleyici) belleğe yükler.
+    /// Arka planda `warm()` sırasında çağrıldığı için kısayola basıldığında sıfır yükleme gecikmesi sağlar;
+    /// kullanıcı Ayarlar'dan modeli değiştirirse bir sonraki ısınmada veya kayıtta seçili modeli yükler.
     private func prewarmNeuralModelsIfNeeded() {
         guard !Self.isRunningTests else { return }
+        let desiredModel = NeuralDenoiserModel.resolve(ConfigManager.shared.config.neural_denoiser_model)
         converterLock.lock()
         defer { converterLock.unlock() }
-        guard !neuralModelsLoaded else { return }
-        neuralVAD = NeuralSpeechVAD.loadBundled()
-        neuralDenoiser = StreamingNeuralDenoiser.loadBundled()
-        neuralModelsLoaded = true
+        if !neuralVADLoaded {
+            neuralVAD = NeuralSpeechVAD.loadBundled()
+            neuralVADLoaded = true
+        }
+        if loadedNeuralDenoiserModel != desiredModel {
+            switch desiredModel {
+            case .dpdfnet:
+                if let dpdfnet = StreamingDPDFNetDenoiser.loadBundled() {
+                    neuralDenoiser = dpdfnet
+                    loadedNeuralDenoiserModel = .dpdfnet
+                } else if let gtcrn = StreamingNeuralDenoiser.loadBundled() {
+                    neuralDenoiser = gtcrn
+                    loadedNeuralDenoiserModel = .dpdfnet
+                } else {
+                    neuralDenoiser = nil
+                    loadedNeuralDenoiserModel = .dpdfnet
+                }
+            case .gtcrn:
+                if let gtcrn = StreamingNeuralDenoiser.loadBundled() {
+                    neuralDenoiser = gtcrn
+                    loadedNeuralDenoiserModel = .gtcrn
+                } else if let dpdfnet = StreamingDPDFNetDenoiser.loadBundled() {
+                    neuralDenoiser = dpdfnet
+                    loadedNeuralDenoiserModel = .gtcrn
+                } else {
+                    neuralDenoiser = nil
+                    loadedNeuralDenoiserModel = .gtcrn
+                }
+            }
+        }
     }
 
     /// CoreAudio graph'ını mikrofonu çalıştırmadan hazırlar. `engine.start()`
@@ -1018,7 +1047,7 @@ public class AudioRecorder: NSObject {
         }
 
         if let rawChunk {
-            // 1. GTCRN sinirsel gürültü temizleme (yalnızca Standart modda, Boost'tan ÖNCE)
+            // 1. Sinirsel gürültü temizleme (DPDFNet veya GTCRN · yalnızca Standart modda, Boost'tan ÖNCE)
             let denoisedChunk: Data
             if denoiserEnabled, let denoiser = neuralDenoiser {
                 denoisedChunk = denoiser.processPCM16(rawChunk)
@@ -1026,10 +1055,18 @@ public class AudioRecorder: NSObject {
                 denoisedChunk = rawChunk
             }
 
-            // 2. Silero VAD v6 sinirsel insan sesi algılama (temizlenmiş 16 kHz sinyal üzerinde)
+            // 2. Silero VAD v6 sinirsel insan sesi algılama (temizlenmiş 16 kHz sinyal üzerinde).
+            // Denoiser ilk 40-50 ms öngörü dolgusunu biriktirirken boş dönüyorsa aynı sesi ham olarak
+            // tekrar beslemek yerine son olasılığı koru; böylece VAD LSTM durumu çift örnek görmez.
             let vadProbability: Float?
             if vadEnabled, let vad = neuralVAD {
-                vadProbability = vad.processPCM16(denoisedChunk.isEmpty ? rawChunk : denoisedChunk)
+                if !denoisedChunk.isEmpty {
+                    vadProbability = vad.processPCM16(denoisedChunk)
+                } else if !denoiserEnabled {
+                    vadProbability = vad.processPCM16(rawChunk)
+                } else {
+                    vadProbability = vad.latestProbability
+                }
             } else {
                 vadProbability = nil
             }
@@ -1267,7 +1304,11 @@ public class AudioRecorder: NSObject {
                     denoised = preRollRaw
                 }
                 if activeVAD, let vad = neuralVAD {
-                    preRollVadProbability = vad.processPCM16(denoised.isEmpty ? preRollRaw : denoised)
+                    if !denoised.isEmpty {
+                        preRollVadProbability = vad.processPCM16(denoised)
+                    } else if !activeDenoiser {
+                        preRollVadProbability = vad.processPCM16(preRollRaw)
+                    }
                 }
                 if !denoised.isEmpty {
                     preRollProcessed = (processingModeForRecording == .realtimeBoost)
@@ -1309,7 +1350,8 @@ public class AudioRecorder: NSObject {
             }
             startStallWatchdogLocked()
             let mode = hotLingerReuse ? "hot-linger" : (reusedWarmPipeline ? "warm" : "cold")
-            print("[AudioRecorder] ✅ Mikrofon aktif [\(mode)] (\(Int(hwFormat.sampleRate))Hz, ch=\(hwFormat.channelCount), AppleVP=\(voiceProcessingActive ? "ON" : "OFF"), HPF80=\(highPassEnabledForRecording ? "ON" : "OFF"), GTCRN=\(activeDenoiser ? "ON" : "OFF"), SileroVAD=\(activeVAD ? "ON" : "OFF"), PreRoll=\(preRollDurationMs)ms).")
+            let denoiserLabel = activeDenoiser ? (neuralDenoiser?.modelName ?? "ON") : "OFF"
+            print("[AudioRecorder] ✅ Mikrofon aktif [\(mode)] (\(Int(hwFormat.sampleRate))Hz, ch=\(hwFormat.channelCount), AppleVP=\(voiceProcessingActive ? "ON" : "OFF"), HPF80=\(highPassEnabledForRecording ? "ON" : "OFF"), Denoiser=\(denoiserLabel), SileroVAD=\(activeVAD ? "ON" : "OFF"), PreRoll=\(preRollDurationMs)ms).")
             lock.unlock()
             if let onAudioChunk, let preRollReadyChunks, !preRollReadyChunks.isEmpty {
                 enqueueReadyChunks(preRollReadyChunks, callback: onAudioChunk, generation: preRollDeliveryGeneration)
@@ -1484,7 +1526,7 @@ public class AudioRecorder: NSObject {
         }
         callbackGroup.wait()
 
-        // GTCRN sinirsel temizleyici açıksa son 16 ms OLA kuyruğunu eksiksiz boşalt;
+        // Sinirsel temizleyici açıksa kalan öngörü ve OLA kuyruğunu eksiksiz boşalt;
         // yeni linger oturumu için ön-tamponu temizle (eski kayıt kuyruğu sızmasın).
         var flushedTailChunk = Data()
         converterLock.lock()

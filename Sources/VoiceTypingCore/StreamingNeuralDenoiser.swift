@@ -13,7 +13,8 @@ import Accelerate
 ///   kalan örnekler eksiksiz toplanır (`output.count == input.count`).
 /// - `cpuOnly` üzerinde ~0.36 ms/kare (~45× gerçek zamanlı), temiz konuşmada >35 dB SI-SNR
 ///   (şeffaf) ve gürültülü konuşmada ortalama +9.5 dB SI-SNR kazancı sağlar.
-public final class StreamingNeuralDenoiser {
+public final class StreamingNeuralDenoiser: NeuralAudioDenoiser {
+    public var modelName: String { "GTCRN" }
     public static let sampleRate = 16_000
     public static let fftSize = 512
     public static let hopSize = 256

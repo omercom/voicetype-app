@@ -72,6 +72,31 @@ final class NeuralAudioPipelineTests: XCTestCase {
         XCTAssertLessThan(maxErr, 1e-5)
     }
 
+    func testStreamingDPDFNetSTFTCOLAIdentity() throws {
+        let denoiser = try StreamingDPDFNetDenoiser.makeSTFTIdentityPassThrough()
+        var signal = [Float](repeating: 0, count: 3_123)
+        for i in 0..<signal.count {
+            let t = Float(i) / 16_000.0
+            signal[i] = 0.5 * sin(2 * Float.pi * 440.0 * t) + 0.25 * cos(2 * Float.pi * 1_337.0 * t)
+        }
+
+        var recon: [Float] = []
+        let chunkSizes = [683, 137, 509, 1_024, 77]
+        var offset = 0
+        var chunkIdx = 0
+        while offset < signal.count {
+            let end = min(signal.count, offset + chunkSizes[chunkIdx % chunkSizes.count])
+            recon.append(contentsOf: denoiser.processFloatSamples(Array(signal[offset..<end])))
+            offset = end
+            chunkIdx += 1
+        }
+        recon.append(contentsOf: denoiser.flushFloatSamples())
+
+        XCTAssertEqual(recon.count, signal.count)
+        let maxErr = zip(signal, recon).map { abs($0 - $1) }.max() ?? 1.0
+        XCTAssertLessThan(maxErr, 1e-5)
+    }
+
     func testNeuralVADChunkingMatchesSinglePassProcessing() throws {
         let singlePassVAD = try XCTUnwrap(NeuralSpeechVAD.loadBundled())
         let chunkedVAD = try XCTUnwrap(NeuralSpeechVAD.loadBundled())
@@ -129,6 +154,80 @@ final class NeuralAudioPipelineTests: XCTestCase {
             out.append(denoiser.flushPCM16())
             XCTAssertEqual(out.count, input.count)
         }
+
+        let dpdfnet = StreamingDPDFNetDenoiser.loadBundled()
+        XCTAssertNotNil(dpdfnet, "DPDFNetDenoiser.mlmodelc paket içinde bulunup yüklenmelidir")
+        if let dpdfnet {
+            let input = Data(count: 1_000 * MemoryLayout<Int16>.size)
+            var out = dpdfnet.processPCM16(input)
+            out.append(dpdfnet.flushPCM16())
+            XCTAssertEqual(out.count, input.count)
+        }
+    }
+
+    func testBundledDPDFNetChunkingMatchesSinglePassAndResetIsDeterministic() throws {
+        let singlePass = try XCTUnwrap(StreamingDPDFNetDenoiser.loadBundled())
+        let chunked = try XCTUnwrap(StreamingDPDFNetDenoiser.loadBundled())
+
+        let sampleCount = 5_123
+        var pcm = Data()
+        pcm.reserveCapacity(sampleCount * MemoryLayout<Int16>.size)
+        for i in 0..<sampleCount {
+            let t = Float(i) / 16_000.0
+            let s = 0.25 * sin(2 * Float.pi * 180.0 * t)
+                + 0.15 * sin(2 * Float.pi * 540.0 * t)
+                + 0.08 * cos(2 * Float.pi * 1_200.0 * t)
+            var sample = Int16((s * 32_767.0).rounded()).littleEndian
+            withUnsafeBytes(of: &sample) { pcm.append(contentsOf: $0) }
+        }
+
+        var singleOut = singlePass.processPCM16(pcm)
+        singleOut.append(singlePass.flushPCM16())
+        XCTAssertEqual(singleOut.count, pcm.count)
+
+        let chunkSizes = [137, 683, 1_024, 77, 509]
+        var chunkedOut = Data()
+        var offset = 0
+        var chunkIdx = 0
+        while offset < pcm.count {
+            let byteCount = min(chunkSizes[chunkIdx % chunkSizes.count] * MemoryLayout<Int16>.size,
+                                pcm.count - offset)
+            chunkedOut.append(chunked.processPCM16(pcm.subdata(in: offset..<(offset + byteCount))))
+            offset += byteCount
+            chunkIdx += 1
+        }
+        chunkedOut.append(chunked.flushPCM16())
+        XCTAssertEqual(chunkedOut, singleOut)
+
+        // Reset determinizmi: ikinci geçiş ilk geçişle bit-exact eşleşmelidir.
+        singlePass.reset()
+        var secondPassOut = singlePass.processPCM16(pcm)
+        secondPassOut.append(singlePass.flushPCM16())
+        XCTAssertEqual(secondPassOut, singleOut)
+    }
+
+    func testBundledDPDFNetSuppressesStationaryNoise() throws {
+        let denoiser = try XCTUnwrap(StreamingDPDFNetDenoiser.loadBundled())
+        // 1.5 saniye sabit beyaz/geniş bant gürültü (LCG ile deterministik)
+        let sampleCount = 24_000
+        var seed: UInt64 = 0x1234_5678_9ABC_DEF0
+        var noisy = [Float](repeating: 0, count: sampleCount)
+        for i in 0..<sampleCount {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let u = Float(Int32(bitPattern: UInt32(truncatingIfNeeded: seed >> 32))) / Float(Int32.max)
+            noisy[i] = u * 0.08
+        }
+
+        var cleaned = denoiser.processFloatSamples(noisy)
+        cleaned.append(contentsOf: denoiser.flushFloatSamples())
+        XCTAssertEqual(cleaned.count, noisy.count)
+
+        // Isınma sonrası son 1 saniyede RMS en az 15 dB bastırılmış olmalıdır.
+        let tailRange = 8_000..<sampleCount
+        let inRMS = sqrt(noisy[tailRange].reduce(0) { $0 + $1 * $1 } / Float(tailRange.count))
+        let outRMS = sqrt(cleaned[tailRange].reduce(0) { $0 + $1 * $1 } / Float(tailRange.count))
+        let suppressionDB = 20.0 * log10(max(inRMS, 1e-7) / max(outRMS, 1e-7))
+        XCTAssertGreaterThan(suppressionDB, 15.0, "DPDFNet sabit gürültüyü en az 15 dB bastırmalıdır (ölçülen: \(suppressionDB) dB)")
     }
 
     // MARK: - SpeechGate Hybrid Neural + Acoustic
@@ -174,6 +273,9 @@ final class NeuralAudioPipelineTests: XCTestCase {
         let legacyJSON = #"{"provider":"apple","language":"tr"}"#.data(using: .utf8)!
         let decoded = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
         XCTAssertTrue(decoded.enable_neural_denoiser)
+        XCTAssertEqual(decoded.neural_denoiser_model, "dpdfnet")
+        XCTAssertEqual(NeuralDenoiserModel.resolve("invalid"), .dpdfnet)
+        XCTAssertEqual(NeuralDenoiserModel.resolve("gtcrn"), .gtcrn)
         XCTAssertTrue(decoded.enable_neural_vad)
         XCTAssertTrue(decoded.enable_pre_roll_buffer)
     }
