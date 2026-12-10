@@ -4,7 +4,7 @@
   "gemini_api_key": "",
   "assemblyai_api_key": "",
   "groq_model": "whisper-large-v3",
-  "gemini_model": "gemini-3.5-transcribe-live",
+  "gemini_model": "gemini-transcribe-live-1",
   "language": "tr",
   "trigger_key": 54,
   "trigger_mode": "hold",

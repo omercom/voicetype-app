@@ -39,6 +39,9 @@ private struct DictationPermissionSnapshot {
         if descriptor.id == "seda" {
             return SedaTranscriber.readinessMessage(language: config.language)
         }
+        if descriptor.id == "qwen_asr" {
+            return QwenASRTranscriber.readinessMessage(model: config.qwen_model)
+        }
 
         return nil
     }
@@ -49,6 +52,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenuItem: NSMenuItem?
     private var toggleRecordMenuItem: NSMenuItem?
     private var appleMenuItem: NSMenuItem!
+    private var qwenASRMenuItem: NSMenuItem!
     private var groqMenuItem: NSMenuItem!
     private var geminiMenuItem: NSMenuItem!
     private var assemblyAIMenuItem: NSMenuItem!
@@ -191,6 +195,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             if TranscriptionProviderRegistry.supports(.requiresSpeechPermission, providerID: ConfigManager.shared.config.provider),
                self?.permissionSnapshot?.speechStatus == .authorized {
                 Transcriber.shared.warmAppleSpeech(language: ConfigManager.shared.config.language)
+            } else if TranscriptionProviderRegistry.normalize(ConfigManager.shared.config.provider) == "qwen_asr" {
+                Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
             }
             if ConfigManager.shared.config.enable_translation {
                 TranslationService.shared.warmConnection(for: ConfigManager.shared.config)
@@ -202,6 +208,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         // Dikte geçmişi güncellendiğinde menüyü yenile
         DictationHistoryManager.shared.onHistoryUpdated = { [weak self] in
             self?.refreshHistoryMenu()
+        }
+
+        // Qwen3 ANE modeli yüklenirken/hazır olunca durum satırı güncellensin (ilk açılış ANE derlemesi ~1 dk sürebilir).
+        Transcriber.shared.setQwenASREngineStateObserver { [weak self] _ in
+            self?.refreshMenuStates()
         }
 
         // İzinleri başlat ve hazır olduğunda ses ve tuş dinleyicisini aktive et
@@ -226,10 +237,14 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             if micGranted {
                 AudioRecorder.shared.warm()
             }
+            Transcriber.shared.warmLiveWebSocket(provider: provider)
 
             guard needsSpeechPermission, micGranted else {
                 if !needsSpeechPermission {
                     print("[AppDelegate] Apple Speech izni atlandı (aktif sağlayıcı: \(provider)).")
+                }
+                if micGranted && provider == "qwen_asr" {
+                    Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
                 }
                 DispatchQueue.main.async {
                     self?.checkAccessibilityAndActivate()
@@ -362,6 +377,10 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         appleMenuItem.target = self
         providerMenu.addItem(appleMenuItem)
 
+        qwenASRMenuItem = NSMenuItem(title: "Qwen3-ASR 1.7B (ANE · Çevrimdışı)", action: #selector(selectQwenASRProvider), keyEquivalent: "")
+        qwenASRMenuItem.target = self
+        providerMenu.addItem(qwenASRMenuItem)
+
         geminiMenuItem = NSMenuItem(title: "Gemini (canlı önizleme)", action: #selector(selectGeminiProvider), keyEquivalent: "")
         geminiMenuItem.target = self
         providerMenu.addItem(geminiMenuItem)
@@ -467,7 +486,26 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         if permissionSnapshot == nil {
             refreshPermissionSnapshot()
         }
-        return permissionSnapshot?.readinessMessage(for: config ?? ConfigManager.shared.config)
+        let resolvedConfig = config ?? ConfigManager.shared.config
+        if let base = permissionSnapshot?.readinessMessage(for: resolvedConfig) {
+            return base
+        }
+        // Yan etkisiz: motor yüklenirken kullanıcıya sessiz takılma yerine açık durum gösterilir.
+        // (Yüklemeyi başlatan çağrı burada DEĞİL, kayıt başlangıcında yapılır; aksi halde
+        // durum değişimi -> menü yenileme -> hazırlık mesajı döngüsü oluşurdu.)
+        if TranscriptionProviderRegistry.normalize(resolvedConfig.provider) == "qwen_asr" {
+            switch Transcriber.shared.qwenASREngineState {
+            case .ready:
+                return nil
+            case .loading:
+                return "Qwen3 ANE modeli hazırlanıyor… Birkaç saniye bekleyin"
+            case .idle:
+                return "Qwen3 ANE modeli yükleniyor… Birkaç saniye bekleyin"
+            case .failed:
+                return "Qwen3 ANE modeli yüklenemedi · Tekrar deneyin"
+            }
+        }
+        return nil
     }
 
     private func showPrerequisiteNotice(_ message: String) {
@@ -488,13 +526,24 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         // bir kimlik varsayılana düştüğü için menü de onu işaretler.
         let activeProvider = TranscriptionProviderRegistry.normalize(cfg.provider)
         appleMenuItem.state = (activeProvider == "apple") ? .on : .off
+        qwenASRMenuItem.state = (activeProvider == "qwen_asr") ? .on : .off
         geminiMenuItem.state = (activeProvider == "gemini") ? .on : .off
         groqMenuItem.state = (activeProvider == "groq") ? .on : .off
         assemblyAIMenuItem.state = (activeProvider == "assemblyai") ? .on : .off
         let sedaInstalled = SedaTranscriber.isInstalled()
         Self.updateSedaMenuItem(sedaMenuItem, installed: sedaInstalled, activeProvider: activeProvider)
-        let providerNames = ["apple": "Apple", "gemini": "Gemini", "groq": "Groq", "assemblyai": "AssemblyAI", "seda": "Seda-v0.2"]
-        let unavailable = activeProvider == "seda" && !sedaInstalled ? " (kurulu değil)" : ""
+        let qwenInstalled = QwenASRTranscriber.isInstalled(model: cfg.qwen_model)
+        let providerNames = [
+            "apple": "Apple",
+            "qwen_asr": "Qwen3 ANE",
+            "gemini": "Gemini",
+            "groq": "Groq",
+            "assemblyai": "AssemblyAI",
+            "seda": "Seda-v0.2"
+        ]
+        let unavailable = ((activeProvider == "seda" && !sedaInstalled) || (activeProvider == "qwen_asr" && !qwenInstalled))
+            ? " (kurulu değil)"
+            : ""
         providerParentMenuItem?.title = "Ses Tanıma: \(providerNames[activeProvider] ?? activeProvider)\(unavailable)"
 
         holdModeMenuItem.state = (cfg.trigger_mode.lowercased() == "hold") ? .on : .off
@@ -840,9 +889,13 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         case "gemini":
             return config.gemini_model
         case "assemblyai":
-            return AssemblyAIDictation.model
+            return ConfigManager.isAssemblyAILiveModel(config.assemblyai_model)
+                ? (config.assemblyai_model.isEmpty ? ConfigManager.defaultAssemblyAIModel : config.assemblyai_model)
+                : AssemblyAIDictation.model
         case "seda":
             return SedaTranscriber.model
+        case "qwen_asr":
+            return QwenASRTranscriber.displayName(for: config.qwen_model)
         default:
             return config.groq_model
         }
@@ -951,10 +1004,20 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         trace.mark(.preparingPresented)
 
         if provider == "assemblyai" {
-            // DNS/TCP/TLS el sıkışmasını kullanıcı konuşurken tamamla; gerçek
-            // transkripsiyon aynı URLSession bağlantı havuzunu yeniden kullanır.
-            Transcriber.shared.warmAssemblyAIDictation()
-        } else if provider == "groq" || (provider == "gemini" && !ConfigManager.isGeminiLiveModel(effectiveModel)) {
+            if ConfigManager.isAssemblyAILiveModel(config.assemblyai_model) {
+                Transcriber.shared.warmLiveWebSocket(provider: "assemblyai")
+            } else {
+                // DNS/TCP/TLS el sıkışmasını kullanıcı konuşurken tamamla; gerçek
+                // transkripsiyon aynı URLSession bağlantı havuzunu yeniden kullanır.
+                Transcriber.shared.warmAssemblyAIDictation()
+            }
+        } else if provider == "gemini" {
+            if ConfigManager.isGeminiLiveModel(effectiveModel) {
+                Transcriber.shared.warmLiveWebSocket(provider: "gemini")
+            } else {
+                Transcriber.shared.warmHTTPConnection(provider: provider)
+            }
+        } else if provider == "groq" {
             Transcriber.shared.warmHTTPConnection(provider: provider)
         }
         if config.enable_translation {
@@ -1007,6 +1070,10 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     self?.refreshPermissionSnapshot()
                 }
+            } else if provider == "qwen_asr", QwenASRTranscriber.isInstalled(model: config.qwen_model) {
+                // Model henüz ANE'ye yüklenmediyse (boşta/başarısız) yüklemeyi arka planda başlat;
+                // yükleniyorsa warm() zaten tekrar kuyruğa almaz.
+                Transcriber.shared.warmQwenASR(config: config)
             }
             KeyListener.shared.resetState()
             showPrerequisiteNotice(readinessMessage)
@@ -1021,6 +1088,9 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         let isGeminiLive = provider == "gemini" &&
                            (geminiModel.isEmpty || ConfigManager.isGeminiLiveModel(geminiModel)) &&
                            !config.gemini_api_key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isAssemblyAILive = provider == "assemblyai" &&
+                               ConfigManager.isAssemblyAILiveModel(config.assemblyai_model) &&
+                               !config.assemblyai_api_key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let audioProcessingMode = RecordingAudioProcessingMode.resolve(config: config)
 
         let outcome = recordingStartCoordinator.start(
@@ -1134,6 +1204,38 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                     let session = Transcriber.shared.startLiveGeminiSession(
                         config: config,
                         targetContext: activeTargetContext,
+                        onInterim: onInterim,
+                        completion: onCompletion
+                    )
+                    currentLiveSession = session
+                    trace.mark(.speechSessionStarted)
+                    trace.mark(.recorderStartEntered)
+                    started = AudioRecorder.shared.start(
+                        onAudioChunk: Self.liveAudioForwarder(for: session, onAudio: providerAudio),
+                        onFirstAudioBuffer: firstAudio,
+                        processingMode: audioProcessingMode
+                    )
+                } else if isAssemblyAILive {
+                    let activeModel = config.assemblyai_model.isEmpty ? ConfigManager.defaultAssemblyAIModel : config.assemblyai_model
+                    print("[AppDelegate] Sağlayıcı: AssemblyAI Realtime (\(activeModel)) canlı akış oturumu başlatılıyor...")
+                    let session = Transcriber.shared.startLiveAssemblyAISession(
+                        config: config,
+                        onInterim: onInterim,
+                        completion: onCompletion
+                    )
+                    currentLiveSession = session
+                    trace.mark(.speechSessionStarted)
+                    trace.mark(.recorderStartEntered)
+                    started = AudioRecorder.shared.start(
+                        onAudioChunk: Self.liveAudioForwarder(for: session, onAudio: providerAudio),
+                        onFirstAudioBuffer: firstAudio,
+                        processingMode: audioProcessingMode
+                    )
+                } else if provider == "qwen_asr" {
+                    Transcriber.shared.warmQwenASR(config: config)
+                    print("[AppDelegate] Sağlayıcı: Qwen3-ASR 1.7B (ANE · Canlı Akış) başlatılıyor...")
+                    let session = Transcriber.shared.startLiveQwenASRSession(
+                        config: config,
                         onInterim: onInterim,
                         completion: onCompletion
                     )
@@ -1340,7 +1442,9 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                 }
 
                 self.lastRecordedAudioData = audioData
-                self.activeRecoveryID = DictationRecoveryAudioStore.shared.saveRecording(wavData: audioData)
+                // Ağ bitişini disk yazmasının önüne al; kurtarma kaydı arka plan
+                // seri kuyruğunda paralel yazılır (sıfır ana-thread disk beklemesi).
+                self.activeRecoveryID = DictationRecoveryAudioStore.shared.saveRecordingAsync(wavData: audioData)
 
                 if let liveSession = self.currentLiveSession {
                     self.isTranscribing = true
@@ -1371,7 +1475,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleAdaptivePostRoll(workItem: DispatchWorkItem) {
         postRollGeneration &+= 1
         let token = postRollGeneration
-        var policy = ReleaseTailPolicy()
+        // Canlı akış oturumunda ses zaten anlık işlendiğinden dengeli kuyruk penceresi
+        // (140 ms temel, en fazla 320 ms) son heceyi korurken kapanış gecikmesini kısa tutar.
+        var policy = (currentLiveSession != nil)
+            ? ReleaseTailPolicy(baseTail: 0.14, maxTail: 0.32, quietSettle: 0.08)
+            : ReleaseTailPolicy()
         let startedAt = ProcessInfo.processInfo.systemUptime
 
         func scheduleStep(after delay: TimeInterval) {
@@ -1415,7 +1523,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             // kapanmadan bildirebilir. Hedefe erken metin yapıştırmamak için
             // mikrofon tamamen durana kadar her canlı sonucu fallback'e bırak.
             if AudioRecorder.shared.isRecording {
-                print("[AppDelegate] ⚠️ Canlı deşifre mikrofon kapanmadan sonlandı; kayıt bitince WAV fallback kullanılacak.")
+                let reason = result.error ?? "erken tamamlanma"
+                print("[AppDelegate] ⚠️ Canlı deşifre mikrofon kapanmadan sonlandı (\(reason)); kayıt bitince hızlı REST WAV fallback kullanılacak.")
                 self.liveTranslation?.invalidateInterims()
                 _ = self.deliveryGate.advanceAttempt(generation, after: attempt)
                 self.currentLiveSession = nil
@@ -1760,6 +1869,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func selectAppleProvider() {
+        Transcriber.shared.stopQwenASRWorker()
         ConfigManager.shared.update { $0.provider = "apple" }
         refreshPermissionSnapshot()
         if permissionSnapshot?.speechStatus == .authorized {
@@ -1769,7 +1879,16 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindowController.shared.loadValues()
     }
 
+    @objc private func selectQwenASRProvider() {
+        ConfigManager.shared.update { $0.provider = "qwen_asr" }
+        Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
+        refreshPermissionSnapshot()
+        refreshMenuStates()
+        SettingsWindowController.shared.loadValues()
+    }
+
     @objc private func selectGroqProvider() {
+        Transcriber.shared.stopQwenASRWorker()
         ConfigManager.shared.update { $0.provider = "groq" }
         refreshPermissionSnapshot()
         refreshMenuStates()
@@ -1777,6 +1896,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func selectGeminiProvider() {
+        Transcriber.shared.stopQwenASRWorker()
         ConfigManager.shared.update { $0.provider = "gemini" }
         refreshPermissionSnapshot()
         refreshMenuStates()
@@ -1784,6 +1904,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func selectAssemblyAIProvider() {
+        Transcriber.shared.stopQwenASRWorker()
         ConfigManager.shared.update { $0.provider = "assemblyai" }
         refreshPermissionSnapshot()
         refreshMenuStates()
@@ -1795,6 +1916,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             refreshMenuStates()
             return
         }
+        Transcriber.shared.stopQwenASRWorker()
         ConfigManager.shared.update { $0.provider = "seda"; $0.language = "tr" }
         refreshPermissionSnapshot()
         refreshMenuStates()
@@ -1993,12 +2115,14 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         isExplicitQuit = true
         KeyListener.shared.stop()
         GlobeKeySuppressor.shared.restoreOriginal()
+        Transcriber.shared.stopQwenASRWorker()
         cleanupActiveDictationForTermination()
         NSApplication.shared.terminate(nil)
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
         GlobeKeySuppressor.shared.restoreOriginal()
+        Transcriber.shared.stopQwenASRWorker()
         cleanupActiveDictationForTermination()
     }
 

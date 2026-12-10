@@ -68,6 +68,12 @@ public enum RecordingAudioProcessingMode: String, Equatable, Sendable {
                 : .utteranceClarity
         }
 
+        if providerID == "assemblyai" {
+            return ConfigManager.isAssemblyAILiveModel(config.assemblyai_model)
+                ? .realtimeBoost
+                : .utteranceClarity
+        }
+
         return TranscriptionProviderRegistry.descriptor(for: providerID).processingMode
     }
 }

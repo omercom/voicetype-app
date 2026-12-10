@@ -198,11 +198,25 @@ public class TextInjector {
         resolvedKeyCodeForCharacter(character) ?? fallback
     }
 
+    private static var keyCodeCache: (sourceID: String, character: String, keyCode: CGKeyCode)?
+
     static func resolvedKeyCodeForCharacter(_ character: String) -> CGKeyCode? {
         let target = character.lowercased()
+        let currentSource = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+        let currentSourceID: String? = currentSource.flatMap { source in
+            guard let idPtr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+            return Unmanaged<CFString>.fromOpaque(idPtr).takeUnretainedValue() as String
+        }
+        if let sourceID = currentSourceID,
+           let cached = keyCodeCache,
+           cached.sourceID == sourceID,
+           cached.character == target {
+            return cached.keyCode
+        }
+
         let cmdModifierState = UInt32(cmdKey >> 8)
         let candidateSources: [TISInputSource?] = [
-            TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+            currentSource,
             TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
         ]
 
@@ -213,9 +227,15 @@ public class TextInjector {
             }
             let layoutData = Unmanaged<CFData>.fromOpaque(layoutPtr).takeUnretainedValue() as Data
             if let code = findKeyCode(for: target, in: layoutData, modifierState: cmdModifierState) {
+                if let sourceID = currentSourceID {
+                    keyCodeCache = (sourceID, target, code)
+                }
                 return code
             }
             if let code = findKeyCode(for: target, in: layoutData, modifierState: 0) {
+                if let sourceID = currentSourceID {
+                    keyCodeCache = (sourceID, target, code)
+                }
                 return code
             }
         }
@@ -604,10 +624,21 @@ public class TextInjector {
         var countChanged = false
         if let oldCount = before.count, let newCount = after.count {
             let expectedDelta = observedLength - selection.length
-            guard newCount - oldCount == expectedDelta else { return nil }
-            countChanged = expectedDelta != 0
+            let actualDelta = newCount - oldCount
+            if actualDelta == expectedDelta {
+                countChanged = expectedDelta != 0
+            } else if text.hasSuffix(" "), observedLength > 1,
+                      actualDelta == (observedLength - 1) - selection.length {
+                // Electron/Chromium editörleri yapıştırma sonunda eklenen akıllı boşluğu kırpabilir.
+                observedLength -= 1
+                countChanged = actualDelta != 0
+            } else {
+                return nil
+            }
         }
-        guard cursorMoved || countChanged else { return nil }
+        let adjustedEnd = selection.location + observedLength
+        let adjustedCursorMoved = after.selection.map { $0.length == 0 && $0.location == adjustedEnd && $0 != selection } ?? false
+        guard cursorMoved || adjustedCursorMoved || countChanged else { return nil }
         return NSRange(location: selection.location, length: observedLength)
     }
 
@@ -762,7 +793,7 @@ public class TextInjector {
     ) {
         guard !isCancelled() else { return finish(.cancelled) }
         if typeDirectly, let target {
-            let field = target.element
+            let field = TargetInputManager.shared.resolvedLiveElement(for: target) ?? target.element
             var environment: SelectedTextTransaction.Environment
             if let selectedTextEnvironmentOverride {
                 environment = selectedTextEnvironmentOverride(target)
@@ -870,7 +901,18 @@ public class TextInjector {
         var previous: [NSPasteboardItem] = []
         var ownedChangeCount: Int?
         var preparationFailure = "Metin panoya yazılamadı"
-        if let field = target?.element { AXUIElementSetMessagingTimeout(field, 0.25) }
+        var activeElement = TargetInputManager.shared.resolvedLiveElement(for: target)
+        if let field = activeElement { AXUIElementSetMessagingTimeout(field, 0.25) }
+        let readLiveSnapshot: () -> FieldSnapshot = {
+            let first = Self.snapshot(of: activeElement)
+            if first.isReadable { return first }
+            if let refreshed = TargetInputManager.shared.resolvedLiveElement(for: target),
+               let current = activeElement, !CFEqual(refreshed, current) {
+                activeElement = refreshed
+                return Self.snapshot(of: refreshed)
+            }
+            return first
+        }
         return ClipboardPasteTransaction.Environment(
             prepare: { [self] in
                 Self.onMain {
@@ -906,13 +948,16 @@ public class TextInjector {
                 if case let .changed(reason) = checkTarget(target) { return reason }
                 return nil
             },
-            snapshot: { Self.snapshot(of: target?.element) },
+            snapshot: { readLiveSnapshot() },
             sendPaste: { [self] in
                 guard let pid = target?.pid, !isCancelled() else { return false }
-                guard let vKeyCode = Self.onMain({ Self.resolvedKeyCodeForCharacter("v") }) else { return false }
-                guard !isCancelled(), checkTarget(target) == .same,
-                      Self.onMain({ NSPasteboard.general.changeCount == ownedChangeCount }),
-                      !isCancelled() else { return false }
+                // Klavye tuş kodu (önbellekli) ve pano sahipliği tek ana-thread geçişinde okunur;
+                // hedef kontrolü zaten hemen önce ClipboardPasteTransaction tarafından yapıldı ve
+                // simulateCmdV içindeki PasteShortcutSequence her fazda tekrar doğrular.
+                let preflight: (vKeyCode: CGKeyCode?, owns: Bool) = Self.onMain {
+                    (Self.resolvedKeyCodeForCharacter("v"), NSPasteboard.general.changeCount == ownedChangeCount)
+                }
+                guard let vKeyCode = preflight.vKeyCode, preflight.owns, !isCancelled() else { return false }
                 return simulateCmdV(vKeyCode: vKeyCode, targetPID: pid) {
                     !isCancelled() && checkTarget(target) == .same &&
                         Self.onMain({ NSPasteboard.general.changeCount == ownedChangeCount }) && !isCancelled()
@@ -936,7 +981,7 @@ public class TextInjector {
                 }
             },
             isCancelled: isCancelled,
-            readRange: { Self.readText(in: $0, from: target?.element) }
+            readRange: { Self.readText(in: $0, from: activeElement) }
         )
     }
 

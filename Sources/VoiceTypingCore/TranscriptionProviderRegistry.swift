@@ -115,6 +115,13 @@ public enum TranscriptionProviderRegistry {
             processingMode: .realtimeBoost
         ),
         TranscriptionProviderDescriptor(
+            id: "qwen_asr",
+            displayName: "Qwen3-ASR 1.7B (ANE · Çevrimdışı)",
+            readinessShortName: "Qwen3 ANE",
+            capabilities: [.streaming, .batch, .languageDetection, .hotwords, .onDevice],
+            processingMode: .realtimeBoost
+        ),
+        TranscriptionProviderDescriptor(
             id: "gemini",
             displayName: "Google Gemini",
             readinessShortName: "Gemini",
@@ -172,6 +179,9 @@ public enum TranscriptionProviderRegistry {
     public static func normalize(_ providerID: String) -> String {
         let trimmed = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmed.isEmpty || trimmed == "openai" { return defaultProviderID }
+        if trimmed == "whisper_ane" || trimmed == "qwen" || trimmed == "qwen3" || trimmed == "qwen3_asr" {
+            return "qwen_asr"
+        }
         return all.contains { $0.id == trimmed } ? trimmed : defaultProviderID
     }
 

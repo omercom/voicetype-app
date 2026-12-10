@@ -94,6 +94,8 @@ public struct AppConfig: Codable {
     public var assemblyai_api_key: String
     public var groq_model: String
     public var gemini_model: String
+    public var assemblyai_model: String
+    public var qwen_model: String
     public var language: String
     public var trigger_key: Int
     public var trigger_mode: String
@@ -162,7 +164,9 @@ public struct AppConfig: Codable {
         gemini_api_key: "",
         assemblyai_api_key: "",
         groq_model: "whisper-large-v3",
-        gemini_model: "gemini-3.5-transcribe-live",
+        gemini_model: ConfigManager.defaultGeminiLiveModel,
+        assemblyai_model: ConfigManager.defaultAssemblyAIModel,
+        qwen_model: QwenASRTranscriber.defaultModelID,
         language: "tr",
         trigger_key: 54,
         trigger_mode: "hold",
@@ -202,7 +206,7 @@ public struct AppConfig: Codable {
         enable_translation: false,
         translation_target_language: "en",
         translation_provider: "auto",
-        keep_microphone_warm_seconds: 20,
+        keep_microphone_warm_seconds: 0,
         enable_caps_lock_dictation: false,
         mouse_trigger_button: 0,
         microphone_processing_mode: "auto",
@@ -214,7 +218,7 @@ public struct AppConfig: Codable {
     )
 
     enum CodingKeys: String, CodingKey {
-        case provider, groq_api_key, gemini_api_key, assemblyai_api_key, groq_model, gemini_model
+        case provider, groq_api_key, gemini_api_key, assemblyai_api_key, groq_model, gemini_model, assemblyai_model, qwen_model
         case language, trigger_key, trigger_mode, play_sounds, restore_clipboard
         case paste_delay_ms, min_record_duration, mute_system_audio, pause_media_playback
         case background_audio_mode, enable_microphone_boost, show_dock_icon
@@ -238,6 +242,8 @@ public struct AppConfig: Codable {
         assemblyai_api_key: String = "",
         groq_model: String,
         gemini_model: String,
+        assemblyai_model: String = ConfigManager.defaultAssemblyAIModel,
+        qwen_model: String = QwenASRTranscriber.defaultModelID,
         language: String,
         trigger_key: Int,
         trigger_mode: String,
@@ -277,7 +283,7 @@ public struct AppConfig: Codable {
         enable_translation: Bool = false,
         translation_target_language: String = "en",
         translation_provider: String = "auto",
-        keep_microphone_warm_seconds: Int = 20,
+        keep_microphone_warm_seconds: Int = 0,
         enable_caps_lock_dictation: Bool = false,
         mouse_trigger_button: Int = 0,
         microphone_processing_mode: String = "auto",
@@ -293,6 +299,8 @@ public struct AppConfig: Codable {
         self.assemblyai_api_key = assemblyai_api_key
         self.groq_model = groq_model
         self.gemini_model = gemini_model
+        self.assemblyai_model = assemblyai_model
+        self.qwen_model = qwen_model
         self.language = language
         self.trigger_key = trigger_key
         self.trigger_mode = trigger_mode
@@ -350,7 +358,10 @@ public struct AppConfig: Codable {
         gemini_api_key = try container.decodeIfPresent(String.self, forKey: .gemini_api_key) ?? ""
         assemblyai_api_key = try container.decodeIfPresent(String.self, forKey: .assemblyai_api_key) ?? ""
         groq_model = try container.decodeIfPresent(String.self, forKey: .groq_model) ?? "whisper-large-v3"
-        gemini_model = try container.decodeIfPresent(String.self, forKey: .gemini_model) ?? "gemini-3.5-transcribe-live"
+        gemini_model = try container.decodeIfPresent(String.self, forKey: .gemini_model) ?? ConfigManager.defaultGeminiLiveModel
+        assemblyai_model = try container.decodeIfPresent(String.self, forKey: .assemblyai_model) ?? ConfigManager.defaultAssemblyAIModel
+        let decodedQwen = try container.decodeIfPresent(String.self, forKey: .qwen_model) ?? QwenASRTranscriber.defaultModelID
+        qwen_model = QwenASRTranscriber.effectiveModelID(decodedQwen)
         language = try container.decodeIfPresent(String.self, forKey: .language) ?? "tr"
         trigger_key = try container.decodeIfPresent(Int.self, forKey: .trigger_key) ?? 54
         trigger_mode = try container.decodeIfPresent(String.self, forKey: .trigger_mode) ?? "hold"
@@ -390,7 +401,7 @@ public struct AppConfig: Codable {
         enable_translation = try container.decodeIfPresent(Bool.self, forKey: .enable_translation) ?? false
         translation_target_language = try container.decodeIfPresent(String.self, forKey: .translation_target_language) ?? "en"
         translation_provider = try container.decodeIfPresent(String.self, forKey: .translation_provider) ?? "auto"
-        keep_microphone_warm_seconds = try container.decodeIfPresent(Int.self, forKey: .keep_microphone_warm_seconds) ?? 20
+        keep_microphone_warm_seconds = try container.decodeIfPresent(Int.self, forKey: .keep_microphone_warm_seconds) ?? 0
         enable_caps_lock_dictation = try container.decodeIfPresent(Bool.self, forKey: .enable_caps_lock_dictation) ?? false
         mouse_trigger_button = try container.decodeIfPresent(Int.self, forKey: .mouse_trigger_button) ?? 0
         microphone_processing_mode = try container.decodeIfPresent(String.self, forKey: .microphone_processing_mode) ?? "auto"
@@ -489,18 +500,72 @@ public class ConfigManager {
         )
     ]
 
+    public static let defaultGeminiLiveModel = "gemini-transcribe-live-1"
+    public static let defaultGeminiRESTModel = "gemini-transcribe-1"
+
     public static let availableGeminiModels: [ModelOption] = [
         ModelOption(
-            id: "gemini-3.5-transcribe-live",
-            name: "Gemini 3.5 Transcribe Live (Canlı Akış · Saf Ses)",
+            id: defaultGeminiLiveModel,
+            name: "Gemini Transcribe Live 1 (Canlı Akış · Saf Ses)",
             price: "Maliyet: Google API",
             speed: "Canlı Akış"
         ),
         ModelOption(
-            id: "gemini-3.5-transcribe",
-            name: "Gemini 3.5 Transcribe (REST · Saf Ses)",
+            id: defaultGeminiRESTModel,
+            name: "Gemini Transcribe 1 (REST · Saf Ses)",
             price: "Maliyet: Google API",
             speed: "Standart"
+        )
+    ]
+
+    public static func upgradedGeminiModelID(_ model: String) -> String {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return defaultGeminiLiveModel }
+        switch normalizedGeminiModelID(trimmed) {
+        case "gemini-3.5-transcribe-live":
+            return defaultGeminiLiveModel
+        case "gemini-3.5-transcribe":
+            return defaultGeminiRESTModel
+        default:
+            return trimmed
+        }
+    }
+
+    public static let defaultAssemblyAIModel = "assemblyai-stt-3-7-realtime"
+    public static let assemblyAIDictationModel = "dictation-universal-3.6-pro"
+
+    public static let availableAssemblyAIModels: [ModelOption] = [
+        ModelOption(
+            id: defaultAssemblyAIModel,
+            name: "AssemblyAI STT 3.7 Realtime (Canlı Akış · En Yeni)",
+            price: "Maliyet: AssemblyAI API",
+            speed: "Canlı Akış"
+        ),
+        ModelOption(
+            id: assemblyAIDictationModel,
+            name: "AssemblyAI Dictation API (Universal-3.6 Pro · Akıllı Temizleme)",
+            price: "0.62 USD / saat",
+            speed: "Çok Hızlı (~134 ms)"
+        )
+    ]
+
+    public static func isAssemblyAILiveModel(_ model: String) -> Bool {
+        let normalized = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized.isEmpty || normalized.contains("realtime")
+    }
+
+    public static let availableQwenModels: [ModelOption] = [
+        ModelOption(
+            id: QwenASRTranscriber.fastModelID,
+            name: "Qwen3-ASR 0.6B Türkçe · ANE (Hızlı)",
+            price: "Ücretsiz (Yerel ANE)",
+            speed: "Çok Hızlı · Apple Neural Engine"
+        ),
+        ModelOption(
+            id: QwenASRTranscriber.defaultModelID,
+            name: "Qwen3-ASR 1.7B Türkçe · ANE (Yüksek Doğruluk)",
+            price: "Ücretsiz (Yerel ANE)",
+            speed: "Dengeli · Apple Neural Engine"
         )
     ]
 
@@ -579,6 +644,17 @@ public class ConfigManager {
         if finalConfig.groq_model == "whisper-large-v3-turbo" {
             finalConfig.groq_model = "whisper-large-v3"
         }
+        var upgradedGeminiModel = false
+        let resolvedGeminiModel = Self.upgradedGeminiModelID(finalConfig.gemini_model)
+        if resolvedGeminiModel != finalConfig.gemini_model {
+            finalConfig.gemini_model = resolvedGeminiModel
+            upgradedGeminiModel = true
+        }
+        var cleanedLegacyLinger = false
+        if finalConfig.keep_microphone_warm_seconds != 0 {
+            finalConfig.keep_microphone_warm_seconds = 0
+            cleanedLegacyLinger = true
+        }
         if finalConfig.provider.lowercased() == "openai" {
             finalConfig.provider = TranscriptionProviderRegistry.defaultProviderID
         }
@@ -594,7 +670,7 @@ public class ConfigManager {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: legacyConfigURL.path)
 
         // Eğer birincil dosyada henüz kayıt yoksa veya API anahtarları olan yapılandırma varsa hemen senkronize et
-        if cleanedDuckingMute || !FileManager.default.fileExists(atPath: primaryConfigURL.path) || !finalConfig.gemini_api_key.isEmpty || !finalConfig.groq_api_key.isEmpty || !finalConfig.assemblyai_api_key.isEmpty {
+        if upgradedGeminiModel || cleanedLegacyLinger || cleanedDuckingMute || !FileManager.default.fileExists(atPath: primaryConfigURL.path) || !finalConfig.gemini_api_key.isEmpty || !finalConfig.groq_api_key.isEmpty || !finalConfig.assemblyai_api_key.isEmpty {
             _ = save()
         }
 
@@ -665,6 +741,8 @@ public class ConfigManager {
                 if decoded.groq_model == "whisper-large-v3-turbo" {
                     decoded.groq_model = "whisper-large-v3"
                 }
+                decoded.gemini_model = Self.upgradedGeminiModelID(decoded.gemini_model)
+                decoded.keep_microphone_warm_seconds = 0
                 if decoded.provider.lowercased() == "openai" {
                     decoded.provider = TranscriptionProviderRegistry.defaultProviderID
                 }

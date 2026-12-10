@@ -90,10 +90,10 @@ public class AudioRecorder: NSObject {
     /// hesaplandığı için kapıyı beslemek ek analiz maliyeti getirmez.
     private var speechGate = SpeechGate()
 
-    // İlk 40 ms'yi hemen sağlayıcıya gönder; devamında 100 ms paketler ağ ve
-    // allocation maliyetini düşük tutar. Böylece sürekli paket sayısını artırmadan
-    // ilk tanıma için yaklaşık 60-100 ms kazanılır.
-    static let initialStreamingChunkByteCount = 1280 // 40ms @ 16kHz, mono, Int16
+    // İlk 20 ms'yi (DPDFNet'in ilk 100 ms tap çıkışı ~30 ms'yi anında aşar) hemen
+    // sağlayıcıya gönder; devamında 100 ms paketler ağ ve tahsis maliyetini düşük tutar.
+    // Böylece ikinci CoreAudio tap'i beklenmeden ilk tanıma ~100 ms erken başlar.
+    static let initialStreamingChunkByteCount = 640 // 20ms @ 16kHz, mono, Int16
     static let streamingChunkByteCount = 3200 // 100ms @ 16kHz, mono, Int16
 
     /// Bu özellik eski public API ile aynı okunabilir yüzeyi korur; değeri
@@ -948,7 +948,9 @@ public class AudioRecorder: NSObject {
         converter.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Normal
         highPassFilter.configure(sampleRate: tapFormat.sampleRate, cutoffHz: 80.0)
 
-        let tapBufferSize: AVAudioFrameCount = 2048
+        // Daha ince 1024 örnek (~21 ms @ 48 kHz) tap bloğu: kapanışta CoreAudio
+        // tamponunda hapsolabilecek son hece miktarını yarıya indirir.
+        let tapBufferSize: AVAudioFrameCount = 1024
         let outputFrameCapacity = AVAudioFrameCount(
             max(4096, Int(ceil(Double(tapBufferSize) * targetFormat.sampleRate / tapFormat.sampleRate)) + 512)
         )
@@ -1457,12 +1459,14 @@ public class AudioRecorder: NSObject {
         recordingState = false
         beginTransitionLocked()
         stopStallWatchdogLocked()
-        let config = ConfigManager.shared.config
         return StopReservation(
             duration: max(0.0, CFAbsoluteTimeGetCurrent() - startTime),
             generation: deliveryGeneration,
-            lingerSeconds: Self.isRunningTests ? 0.0 : Double(max(0, config.keep_microphone_warm_seconds)),
-            preRollEnabled: !Self.isRunningTests && config.enable_pre_roll_buffer
+            // Apple / CoreAudio standardı: kayıt bittiğinde mikrofon donanımı anında
+            // kapatılır (turuncu gizlilik ışığı ve boşta güç tüketimi 0 sn); yalnız
+            // AVAudioEngine grafı `engine.prepare()` ile hazır (warm) tutulur.
+            lingerSeconds: 0.0,
+            preRollEnabled: false
         )
     }
 

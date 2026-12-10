@@ -5,8 +5,8 @@ final class GeminiModelCatalogTests: XCTestCase {
     func testBuiltInCatalogContainsOnlyDedicatedTranscriptionModels() {
         XCTAssertFalse(ConfigManager.availableGeminiModels.isEmpty)
         XCTAssertTrue(ConfigManager.availableGeminiModels.allSatisfy { $0.id.contains("transcribe") })
-        XCTAssertTrue(ConfigManager.availableGeminiModels.contains { $0.id == "gemini-3.5-transcribe-live" })
-        XCTAssertTrue(ConfigManager.availableGeminiModels.contains { $0.id == "gemini-3.5-transcribe" })
+        XCTAssertTrue(ConfigManager.availableGeminiModels.contains { $0.id == "gemini-transcribe-live-1" })
+        XCTAssertTrue(ConfigManager.availableGeminiModels.contains { $0.id == "gemini-transcribe-1" })
         XCTAssertFalse(ConfigManager.availableGeminiModels.contains { $0.id == "gemini-3.8-live" })
         XCTAssertFalse(ConfigManager.availableGeminiModels.contains { $0.id.contains("flash") })
     }
@@ -39,6 +39,18 @@ final class GeminiModelCatalogTests: XCTestCase {
                     "supportedGenerationMethods": ["bidiGenerateContent"]
                 ],
                 [
+                    "name": "models/gemini-transcribe-live-1",
+                    "baseModelId": "gemini-transcribe-live-1",
+                    "displayName": "Gemini Transcribe Live 1",
+                    "supportedGenerationMethods": ["bidiGenerateContent"]
+                ],
+                [
+                    "name": "models/gemini-transcribe-1",
+                    "baseModelId": "gemini-transcribe-1",
+                    "displayName": "Gemini Transcribe 1",
+                    "supportedGenerationMethods": ["generateContent"]
+                ],
+                [
                     "name": "models/gemini-3.5-transcribe",
                     "baseModelId": "gemini-3.5-transcribe",
                     "displayName": "Gemini 3.5 Transcribe",
@@ -55,7 +67,10 @@ final class GeminiModelCatalogTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: payload)
         let options = try GeminiModelCatalog.parse(data: data)
 
-        XCTAssertEqual(Set(options.map(\.id)), Set(["gemini-3.5-transcribe-live", "gemini-3.5-transcribe"]))
+        XCTAssertEqual(
+            options.map(\.id),
+            ["gemini-transcribe-live-1", "gemini-3.5-transcribe-live", "gemini-transcribe-1", "gemini-3.5-transcribe"]
+        )
         XCTAssertTrue(options.allSatisfy { $0.name.contains("Saf Ses") || $0.name.contains("Transcribe") })
     }
 
@@ -82,7 +97,7 @@ final class GeminiModelCatalogTests: XCTestCase {
         XCTAssertEqual(thinking["thinkingLevel"] as? String, "low")
 
         let transcribePayload = LiveGeminiStreamSession.setupPayload(
-            model: "gemini-3.5-transcribe-live",
+            model: "gemini-transcribe-live-1",
             language: "tr",
             systemPrompt: "Bu istem gönderilmemeli."
         )
@@ -95,9 +110,12 @@ final class GeminiModelCatalogTests: XCTestCase {
     }
 
     func testModelRoutingSeparatesLiveAndRESTTranscription() {
-        XCTAssertTrue(ConfigManager.isGeminiLiveModel("gemini-3.5-transcribe-live"))
-        XCTAssertFalse(ConfigManager.supportsGeminiGenerateContent(model: "gemini-3.5-transcribe-live"))
-        XCTAssertTrue(ConfigManager.supportsGeminiGenerateContent(model: "gemini-3.5-transcribe"))
+        XCTAssertTrue(ConfigManager.isGeminiLiveModel("gemini-transcribe-live-1"))
+        XCTAssertFalse(ConfigManager.supportsGeminiGenerateContent(model: "gemini-transcribe-live-1"))
+        XCTAssertTrue(ConfigManager.supportsGeminiGenerateContent(model: "gemini-transcribe-1"))
+        XCTAssertEqual(ConfigManager.upgradedGeminiModelID("gemini-3.5-transcribe-live"), "gemini-transcribe-live-1")
+        XCTAssertEqual(ConfigManager.upgradedGeminiModelID("gemini-3.5-transcribe"), "gemini-transcribe-1")
+        XCTAssertEqual(ConfigManager.upgradedGeminiModelID("gemini-transcribe-live-1"), "gemini-transcribe-live-1")
         XCTAssertTrue(ConfigManager.isGeminiLiveModel("gemini-3.8-live"))
         XCTAssertTrue(ConfigManager.isGeminiExtendedThinkingModel("gemini-3.8-live-extended-thinking"))
     }

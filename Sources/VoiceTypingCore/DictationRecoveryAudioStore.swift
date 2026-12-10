@@ -26,6 +26,9 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
     private let latestMetadataURL: URL
     private let ownsExistingDirectory: Bool
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.voicetyping.recovery-audio.io", qos: .utility)
+    private let ioQueueKey = DispatchSpecificKey<Void>()
+    private var pendingAsyncWrites: [UUID: DispatchWorkItem] = [:]
 
     public init(customDirectoryURL: URL? = nil) {
         self.ownsExistingDirectory = customDirectoryURL == nil
@@ -37,8 +40,14 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
         }
         self.latestAudioURL = directoryURL.appendingPathComponent("latest_recovery.wav")
         self.latestMetadataURL = directoryURL.appendingPathComponent("latest_recovery.json")
+        ioQueue.setSpecific(key: ioQueueKey, value: ())
 
         _ = ensureDirectoryExists()
+    }
+
+    private func drainPendingAsyncWrites() {
+        guard DispatchQueue.getSpecific(key: ioQueueKey) == nil else { return }
+        ioQueue.sync {}
     }
 
     @discardableResult
@@ -129,16 +138,44 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
     /// Store each in-flight dictation independently so later callbacks cannot erase it.
     @discardableResult
     public func saveRecording(wavData: Data) -> UUID? {
+        let id = UUID()
+        return saveRecordingSync(wavData: wavData, id: id) ? id : nil
+    }
+
+    /// Ana thread'i ve ağ bitişini bloklamadan kurtarma kaydını arka plan seri kuyruğunda yazar.
+    /// Başarılı teslim çok hızlı tamamlanırsa `clear(recordingID:)` henüz başlamamış yazmayı iptal eder.
+    @discardableResult
+    public func saveRecordingAsync(wavData: Data) -> UUID {
+        let id = UUID()
+        var workItem: DispatchWorkItem!
+        workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillPending = self.pendingAsyncWrites[id] != nil
+            self.lock.unlock()
+            guard stillPending else { return }
+            _ = self.saveRecordingSync(wavData: wavData, id: id)
+            self.lock.lock()
+            self.pendingAsyncWrites.removeValue(forKey: id)
+            self.lock.unlock()
+        }
+        lock.lock()
+        pendingAsyncWrites[id] = workItem
+        lock.unlock()
+        ioQueue.async(execute: workItem)
+        return id
+    }
+
+    private func saveRecordingSync(wavData: Data, id: UUID) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard ensureDirectoryExists() else { return nil }
-        let id = UUID()
+        guard ensureDirectoryExists() else { return false }
         let files = urls(for: id)
         do {
             try writePrivate(wavData, to: files.audio)
         } catch {
             print("[RecoveryAudioStore] ⚠️ Ses kurtarma dosyası yazılamadı: \(error.localizedDescription)")
-            return nil
+            return false
         }
         let metadata = DictationRecoveryMetadata(timestamp: Date(), byteCount: wavData.count, isFailed: false)
         do {
@@ -147,12 +184,13 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
             // The WAV is still recoverable after a metadata write failure.
             print("[RecoveryAudioStore] ⚠️ Kurtarma metadata'sı yazılamadı: \(error.localizedDescription)")
         }
-        return id
+        return true
     }
 
     @discardableResult
     public func markFailed(error: String, recordingID: UUID?) -> Bool {
         guard let recordingID else { return false }
+        drainPendingAsyncWrites()
         lock.lock()
         defer { lock.unlock() }
         let files = urls(for: recordingID)
@@ -193,6 +231,12 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
 
     public func clear(recordingID: UUID?) {
         guard let recordingID else { return }
+        lock.lock()
+        if let pending = pendingAsyncWrites.removeValue(forKey: recordingID) {
+            pending.cancel()
+        }
+        lock.unlock()
+        drainPendingAsyncWrites()
         lock.lock()
         defer { lock.unlock() }
         let files = urls(for: recordingID)
@@ -253,6 +297,7 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
     /// Uygulama deşifre sırasında kapanmışsa metadata henüz failed olarak
     /// işaretlenmemiş olabilir; bu kayıt da kullanıcıya sunulmalıdır.
     public func hasRecovery() -> Bool {
+        drainPendingAsyncWrites()
         lock.lock()
         defer { lock.unlock() }
 
@@ -261,6 +306,7 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
 
     /// Depoda teknik hata sonrası tutulan bir kayıt olup olmadığını döner.
     public func hasFailedRecovery() -> Bool {
+        drainPendingAsyncWrites()
         lock.lock()
         defer { lock.unlock() }
 
@@ -273,6 +319,7 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
 
     /// Son ses kaydı verisini döner
     public func getLatestAudioData() -> Data? {
+        drainPendingAsyncWrites()
         lock.lock()
         defer { lock.unlock() }
 
@@ -282,6 +329,7 @@ public final class DictationRecoveryAudioStore: @unchecked Sendable {
 
     /// Son kurtarılabilir ses kaydını varsa UUID kimliğiyle birlikte döner.
     public func latestRecoveryEntry() -> (id: UUID?, data: Data)? {
+        drainPendingAsyncWrites()
         lock.lock()
         defer { lock.unlock() }
 

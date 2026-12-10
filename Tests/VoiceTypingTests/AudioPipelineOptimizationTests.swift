@@ -115,13 +115,13 @@ final class AudioPipelineOptimizationTests: XCTestCase {
         XCTAssertEqual(KeyListener.mappedMouseVirtualKeyCode(buttonNumber: 4, configuredButton: 4), 10_004)
         XCTAssertNil(KeyListener.mappedMouseVirtualKeyCode(buttonNumber: 3, configuredButton: 4))
 
-        XCTAssertEqual(AppConfig.defaultConfig.keep_microphone_warm_seconds, 20)
+        XCTAssertEqual(AppConfig.defaultConfig.keep_microphone_warm_seconds, 0)
         XCTAssertFalse(AppConfig.defaultConfig.enable_caps_lock_dictation)
         XCTAssertEqual(AppConfig.defaultConfig.mouse_trigger_button, 0)
 
         let legacyJSON = "{}".data(using: .utf8)!
         let decoded = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
-        XCTAssertEqual(decoded.keep_microphone_warm_seconds, 20)
+        XCTAssertEqual(decoded.keep_microphone_warm_seconds, 0)
         XCTAssertFalse(decoded.enable_caps_lock_dictation)
         XCTAssertEqual(decoded.mouse_trigger_button, 0)
     }

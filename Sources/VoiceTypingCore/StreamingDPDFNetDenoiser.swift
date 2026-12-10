@@ -98,6 +98,7 @@ public final class StreamingDPDFNetDenoiser: NeuralAudioDenoiser {
     private var chunkOutput: [Float]
     private var paddedChunk: [Float]
     private let zeroChunk: [Float]
+    private var pcmInputFloatScratch: [Float] = []
 
     private var droppedPrimingHops = 0
     private var totalInputSamples = 0
@@ -231,17 +232,20 @@ public final class StreamingDPDFNetDenoiser: NeuralAudioDenoiser {
         let sampleCount = pcm16Data.count / MemoryLayout<Int16>.size
         guard sampleCount > 0 else { return Data() }
 
-        var floats = [Float](repeating: 0, count: sampleCount)
+        if pcmInputFloatScratch.count != sampleCount {
+            pcmInputFloatScratch = [Float](repeating: 0, count: sampleCount)
+        }
         pcm16Data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return }
-            let scale: Float = 1.0 / 32768.0
-            for i in 0..<sampleCount {
-                let raw = base.loadUnaligned(fromByteOffset: i * MemoryLayout<Int16>.size, as: Int16.self)
-                floats[i] = Float(Int16(littleEndian: raw)) * scale
+            guard let src = rawBuffer.bindMemory(to: Int16.self).baseAddress else { return }
+            pcmInputFloatScratch.withUnsafeMutableBufferPointer { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                vDSP_vflt16(src, 1, dstBase, 1, vDSP_Length(sampleCount))
+                var scale: Float = 1.0 / 32768.0
+                vDSP_vsmul(dstBase, 1, &scale, dstBase, 1, vDSP_Length(sampleCount))
             }
         }
 
-        let cleaned = processFloatSamples(floats)
+        let cleaned = processFloatSamples(pcmInputFloatScratch)
         return Self.encodePCM16(cleaned)
     }
 

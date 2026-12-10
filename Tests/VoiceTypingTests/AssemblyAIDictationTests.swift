@@ -94,7 +94,7 @@ final class AssemblyAIDictationTests: XCTestCase {
         XCTAssertEqual(result.text, "düzeltilmiş metin")
         XCTAssertNil(result.error)
         XCTAssertEqual(result.provider, "AssemblyAI")
-        XCTAssertEqual(result.model, "universal-3.5-pro")
+        XCTAssertEqual(result.model, "universal-3.6-pro")
         XCTAssertEqual(result.latency, 0.25)
     }
 
@@ -156,7 +156,7 @@ final class AssemblyAIDictationTests: XCTestCase {
     }
 
     func testModelAndEndpointLimitsAreExposed() {
-        XCTAssertEqual(AssemblyAIDictation.model, "universal-3.5-pro")
+        XCTAssertEqual(AssemblyAIDictation.model, "universal-3.6-pro")
         XCTAssertEqual(AssemblyAIDictation.maximumAudioDuration, 120)
         XCTAssertEqual(AssemblyAIDictation.requiredBitsPerSample, 16)
     }

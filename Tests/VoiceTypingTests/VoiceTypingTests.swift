@@ -710,16 +710,16 @@ final class VoiceTypingTests: XCTestCase {
     }
 
     func testGeminiLiveModelConfiguration() {
-        // 1. Varsayılan Gemini modeli gemini-3.5-transcribe-live olmalıdır
-        XCTAssertEqual(AppConfig.defaultConfig.gemini_model, "gemini-3.5-transcribe-live")
+        // 1. Varsayılan Gemini modeli gemini-transcribe-live-1 olmalıdır
+        XCTAssertEqual(AppConfig.defaultConfig.gemini_model, "gemini-transcribe-live-1")
 
-        // 2. Modeller listesinin ilk öğesi gemini-3.5-transcribe-live olmalıdır
+        // 2. Modeller listesinin ilk öğesi gemini-transcribe-live-1 olmalıdır
         let firstModel = ConfigManager.availableGeminiModels.first
-        XCTAssertEqual(firstModel?.id, "gemini-3.5-transcribe-live")
+        XCTAssertEqual(firstModel?.id, "gemini-transcribe-live-1")
         XCTAssertTrue(firstModel?.name.contains("Live") == true || firstModel?.name.contains("Canlı") == true)
 
-        // 3. gemini-3.5-transcribe (REST) seçeneği de mevcut olmalıdır
-        let restModel = ConfigManager.availableGeminiModels.first(where: { $0.id == "gemini-3.5-transcribe" })
+        // 3. gemini-transcribe-1 (REST) seçeneği de mevcut olmalıdır
+        let restModel = ConfigManager.availableGeminiModels.first(where: { $0.id == "gemini-transcribe-1" })
         XCTAssertNotNil(restModel)
 
         // 4. LaTeX ($) yasağı kontrolü
@@ -1395,8 +1395,8 @@ final class VoiceTypingTests: XCTestCase {
     }
 
     func testSupportsSystemPromptHelper() {
-        XCTAssertFalse(ConfigManager.supportsSystemPrompt(model: "gemini-3.5-transcribe-live"))
-        XCTAssertFalse(ConfigManager.supportsSystemPrompt(model: "gemini-3.5-transcribe"))
+        XCTAssertFalse(ConfigManager.supportsSystemPrompt(model: "gemini-transcribe-live-1"))
+        XCTAssertFalse(ConfigManager.supportsSystemPrompt(model: "gemini-transcribe-1"))
         XCTAssertFalse(ConfigManager.supportsSystemPrompt(model: "whisper-large-v3"))
         XCTAssertTrue(ConfigManager.supportsSystemPrompt(model: "gemini-3.6-flash"))
         XCTAssertTrue(ConfigManager.supportsSystemPrompt(model: "gemini-3.5-flash"))

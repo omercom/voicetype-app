@@ -72,11 +72,20 @@ struct ClipboardPasteTransaction {
         let deadline = env.now() + TextInjector.verificationTimeout(for: text, before: before)
         var result: TextInjector.InjectionOutcome = before.isReadable ? .notInserted : .unverifiable
         var sawFieldMutation = false
+        var lastAfter: TextInjector.FieldSnapshot?
+        // Hızlı yerel/Electron alanları 10-18 ms içinde yapıştırır; ilk yoklamaları
+        // 15 ms -> 25 ms -> 40 ms -> 50 ms artırmak toplam zaman aşımını değiştirmeden
+        // doğrulama ve Auto-Submit gecikmesini ~35 ms düşürür.
+        let pollSchedule: [TimeInterval] = [0.015, 0.025, 0.04, 0.05]
+        var pollIndex = 0
         repeat {
-            env.wait(0.05)
+            let stepWait = pollSchedule[min(pollIndex, pollSchedule.count - 1)]
+            pollIndex += 1
+            env.wait(stepWait)
             if env.isCancelled() { return .cancelled }
             if before.isReadable {
                 let after = env.snapshot()
+                lastAfter = after
                 let stepOutcome = TextInjector.outcome(before: before, after: after, insertedText: text,
                                                      readRange: env.readRange)
                 if stepOutcome == .verified {
@@ -95,6 +104,11 @@ struct ClipboardPasteTransaction {
         // Never retry Cmd+V: delayed updates must not produce duplicate text.
         guard !env.isCancelled() else { return .cancelled }
         guard result == .verified else {
+            let bVal = before.value?.utf16.count ?? -1
+            let bCnt = before.count ?? -1
+            let aVal = lastAfter?.value?.utf16.count ?? -1
+            let aCnt = lastAfter?.count ?? -1
+            print("[TextInjector] ℹ️ Doğrulama detayı: result=\(result) beforeReadable=\(before.isReadable) before=(v:\(bVal),c:\(bCnt),sel:\(before.selection != nil)) after=(v:\(aVal),c:\(aCnt),sel:\(lastAfter?.selection != nil)) mutated=\(sawFieldMutation) inserted=\(text.utf16.count)")
             if env.ownsClipboard() { return result }
             if result == .unverifiable { return .unverifiableClipboardChanged }
             return .failed(reason: "Aktarım doğrulanamadı; pano başka bir işlem tarafından değiştirildi")

@@ -46,7 +46,6 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
     public var onInterim: ((String) -> Void)?
     public var onCompletion: ((TranscriptionResult) -> Void)?
 
-    private var session: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
     private let lock = NSLock()
     private let streamQueue = DispatchQueue(label: "com.voicetyping.gemini.stream", qos: .userInteractive)
@@ -58,6 +57,7 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
     private var isAudioFinished: Bool = false
     private var hasSentStreamEnd: Bool = false
     private var streamEndSentTime: CFAbsoluteTime = 0
+    private var maxFinalizationDeadline: CFAbsoluteTime = 0
     private var startTime: CFAbsoluteTime = 0
     private var transcriptAccumulator = StreamingTranscriptAccumulator()
     private var modelTurnFallbackText: String = ""
@@ -65,12 +65,36 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
     private var finalizationTimer: DispatchSourceTimer?
     private var pingTimer: DispatchSourceTimer?
     private var streamedByteCount: Int = 0
+    private var serverVoiceActivityActive: Bool = false
+    private var serverTurnCompleted: Bool = false
+    private var speechSentAfterTurnComplete: Bool = false
     private var serverCloseReason: String?
     private var serverCloseCode: URLSessionWebSocketTask.CloseCode?
 
-    public init(apiKey: String, model: String = "gemini-3.5-transcribe-live", language: String = "tr", systemPrompt: String = "") {
+    /// 16 kHz 16-bit mono PCM için 100 ms sessizlik çerçevesi (3.200 sıfır bayt).
+    /// Kapanışta 4 çerçeve (400 ms) beklemesiz gönderilerek Gemini'nin akış
+    /// çözücüsündeki sağ-bağlam penceresi boşaltılır ve son kelime korunur.
+    private static let trailingSilenceFrame = Data(count: 3200)
+    private static let trailingSilenceFrameCount = 4
+    private static let speechEnergyPeakThreshold: Int16 = 350
+    private static let turkishLocale = Locale(identifier: "tr_TR")
+
+    // Sıcak akış yolunda sözlük + JSONSerialization tahsisini sıfırlayan statik JSON zarfı
+    private static let audioChunkPrefix = Data("{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\"".utf8)
+    private static let audioChunkSuffix = Data("\"}}}".utf8)
+    private static let trailingSilencePayload: Data = {
+        let b64 = trailingSilenceFrame.base64EncodedData()
+        var out = Data(capacity: audioChunkPrefix.count + b64.count + audioChunkSuffix.count)
+        out.append(audioChunkPrefix)
+        out.append(b64)
+        out.append(audioChunkSuffix)
+        return out
+    }()
+    private static let audioStreamEndPayload = Data("{\"realtimeInput\":{\"audioStreamEnd\":true}}".utf8)
+
+    public init(apiKey: String, model: String = ConfigManager.defaultGeminiLiveModel, language: String = "tr", systemPrompt: String = "") {
         self.apiKey = apiKey
-        self.model = model.isEmpty ? "gemini-3.5-transcribe-live" : model
+        self.model = model.isEmpty ? ConfigManager.defaultGeminiLiveModel : model
         self.language = language
         self.systemPrompt = systemPrompt
     }
@@ -125,12 +149,9 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
             return
         }
 
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 300.0
-        config.timeoutIntervalForResource = 900.0
-        let urlSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        let ws = urlSession.webSocketTask(with: url)
-        self.session = urlSession
+        let ws = LiveWebSocketPool.gemini.makeWebSocketTask(with: url) { [weak self] closeCode, reason in
+            self?.recordServerClose(code: closeCode, reason: reason)
+        }
         self.webSocketTask = ws
         lock.unlock()
 
@@ -194,6 +215,7 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
                         if isFinishedAndEmpty && (code == .normalClosure || reason.contains("normal")) {
                             self.finishAndComplete()
                         } else {
+                            print("[GeminiLive] WebSocket koptu (finished=\(isFinishedAndEmpty), code=\(code?.rawValue ?? -1)): \(reason)")
                             self.notifyCompletion(success: false, text: "", error: "WebSocket bağlantı hatası: \(reason)")
                         }
                     }
@@ -253,6 +275,27 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
             return
         }
 
+        // Sunucu-tarafı VAD durumunu takip et (ACTIVITY_START / ACTIVITY_END).
+        // Konuşma tuş bırakılmadan önce sunucuda zaten bittiyse kapanışta 3.5-5 sn beklenmez.
+        if let voiceActivity = json["voiceActivity"] as? [String: Any],
+           let vaType = voiceActivity["type"] as? String {
+            lock.lock()
+            let endSent = self.hasSentStreamEnd
+            if vaType == "ACTIVITY_START" {
+                self.serverVoiceActivityActive = true
+                self.serverTurnCompleted = false
+                self.speechSentAfterTurnComplete = false
+            } else if vaType == "ACTIVITY_END" {
+                self.serverVoiceActivityActive = false
+            }
+            let audioSeconds = Double(self.streamedByteCount) / 32_000.0
+            lock.unlock()
+
+            if vaType == "ACTIVITY_START" && endSent {
+                scheduleFinalization(delayMs: audioSeconds > 20 ? 2800 : 1800)
+            }
+        }
+
         if let serverContent = json["serverContent"] as? [String: Any] {
             // Anlık ara metin (Interim transcription - Yalnızca canlı HUD görsel önizlemesi içindir)
             if let interimObj = serverContent["interimInputTranscription"] as? [String: Any],
@@ -261,15 +304,20 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
                 if !trimmed.isEmpty {
                     lock.lock()
                     guard !isCompleted, !isCancelled else { lock.unlock(); return }
+                    self.serverTurnCompleted = false
                     let preview = GeminiTranscriptProcessor.applyPartial(
                         accumulator: &self.transcriptAccumulator,
                         text: trimmed,
                         receivedAt: ProcessInfo.processInfo.systemUptime
                     )
+                    let endSent = self.hasSentStreamEnd
                     let callback = self.onInterim
                     lock.unlock()
 
                     callback?(preview)
+                    if endSent {
+                        scheduleFinalization(delayMs: 1200)
+                    }
                 }
             }
 
@@ -289,11 +337,10 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
                     lock.unlock()
                     callback?(current)
 
-                    // Eğer kullanıcı konuşmayı bitirdiyse (streamEnd yollandıysa),
-                    // generationComplete sinyali beklenir. Eğer generationComplete gecikirse
-                    // bu son inputTranscription'dan 1200ms sonra otomatik tamamla:
+                    // Kullanıcı konuşmayı bitirdiyse (streamEnd yollandıysa),
+                    // generationComplete sinyali beklenir. Gecikirse 400ms sonra tamamla:
                     if endSent {
-                        scheduleFinalization(delayMs: 1200)
+                        scheduleFinalization(delayMs: 400)
                     }
                 }
             }
@@ -317,7 +364,7 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
                     }
 
                     if endSent {
-                        scheduleFinalization(delayMs: 500)
+                        scheduleFinalization(delayMs: 350)
                     }
                 }
             }
@@ -327,6 +374,8 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
                                  (serverContent["generationComplete"] as? Bool) == true
             if isTurnComplete {
                 lock.lock()
+                self.serverTurnCompleted = true
+                self.speechSentAfterTurnComplete = false
                 let endSent = self.hasSentStreamEnd
                 lock.unlock()
 
@@ -350,6 +399,11 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
                 return
             }
             self.streamedByteCount += pcmData.count
+            if self.serverTurnCompleted && !self.speechSentAfterTurnComplete {
+                if Self.maxAbsPCM16(pcmData) >= Self.speechEnergyPeakThreshold {
+                    self.speechSentAfterTurnComplete = true
+                }
+            }
             if !self.isSetupComplete {
                 self.pendingChunks.append(pcmData)
                 self.lock.unlock()
@@ -396,22 +450,35 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
     }
 
     private func sendRawChunk(_ pcmData: Data, ws: URLSessionWebSocketTask) {
-        let payload: [String: Any] = [
-            "realtimeInput": [
-                "audio": [
-                    "data": pcmData.base64EncodedString(),
-                    "mimeType": "audio/pcm;rate=16000"
-                ]
-            ]
-        ]
+        let base64Data = pcmData.base64EncodedData()
+        var payload = Data(capacity: Self.audioChunkPrefix.count + base64Data.count + Self.audioChunkSuffix.count)
+        payload.append(Self.audioChunkPrefix)
+        payload.append(base64Data)
+        payload.append(Self.audioChunkSuffix)
 
-        if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            ws.send(.data(data)) { error in
-                if let error = error {
-                    print("[GeminiLive] Ses verisi gönderme hatası: \(error.localizedDescription)")
+        ws.send(.data(payload)) { error in
+            if let error = error {
+                print("[GeminiLive] Ses verisi gönderme hatası: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func maxAbsPCM16(_ pcmData: Data) -> Int16 {
+        let sampleCount = pcmData.count / MemoryLayout<Int16>.size
+        guard sampleCount > 0 else { return 0 }
+        var peak: Int32 = 0
+        pcmData.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            for i in 0..<sampleCount {
+                let sample = Int32(Int16(littleEndian: base.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)))
+                let mag = sample < 0 ? -sample : sample
+                if mag > peak {
+                    peak = mag
+                    if peak >= Int32(speechEnergyPeakThreshold) { break }
                 }
             }
         }
+        return Int16(min(peak, Int32(Int16.max)))
     }
 
     private func sendRawStreamEnd(ws: URLSessionWebSocketTask) {
@@ -420,26 +487,48 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
         hasSentStreamEnd = true
         streamEndSentTime = CFAbsoluteTimeGetCurrent()
         let bytes = streamedByteCount
+        let alreadyFinalizedOnServer =
+            serverTurnCompleted &&
+            !serverVoiceActivityActive &&
+            !speechSentAfterTurnComplete &&
+            !transcriptAccumulator.committedText.isEmpty &&
+            transcriptAccumulator.activeText.isEmpty
         lock.unlock()
 
-        let endPayload: [String: Any] = [
-            "realtimeInput": [
-                "audioStreamEnd": true
-            ]
-        ]
-
-        if let data = try? JSONSerialization.data(withJSONObject: endPayload) {
-            ws.send(.data(data)) { error in
-                if let error = error {
-                    print("[GeminiLive] audioStreamEnd gönderme hatası: \(error.localizedDescription)")
+        if !alreadyFinalizedOnServer {
+            // Son kelimenin Gemini akış çözücüsünde kırpılmaması için beklemesiz
+            // 400 ms sıfır-bayt sessizlik dolgusu yolla, ardından akışı kapat.
+            for _ in 0..<Self.trailingSilenceFrameCount {
+                ws.send(.data(Self.trailingSilencePayload)) { error in
+                    if let error = error {
+                        print("[GeminiLive] Sessizlik dolgusu gönderme hatası: \(error.localizedDescription)")
+                    }
                 }
             }
         }
 
-        // Kullanıcının belirttiği gibi: Gemini Live'ın yanıtı tamamlamasını (generationComplete / turnComplete)
-        // bekliyoruz. Uzun kayıtlarda sunucu gecikmesinde erken kesilmemesi için güvenlik süresini ölçekliyoruz.
-        let audioSeconds = Double(bytes) / 32_000.0
-        scheduleFinalization(delayMs: audioSeconds > 20 ? 5000 : 3500)
+        ws.send(.data(Self.audioStreamEndPayload)) { error in
+            if let error = error {
+                print("[GeminiLive] audioStreamEnd gönderme hatası: \(error.localizedDescription)")
+            }
+        }
+
+        if alreadyFinalizedOnServer {
+            // Sunucu zaten inputTranscription + generationComplete + ACTIVITY_END göndermiş
+            // ve sonrasında yeni konuşma gelmemiş: ikinci generationComplete hiç gelmeyeceği
+            // için 3.5-5 sn beklemek yerine kısa bir güvenlik penceresiyle hemen tamamla.
+            lock.lock()
+            maxFinalizationDeadline = CFAbsoluteTimeGetCurrent() + 0.6
+            lock.unlock()
+            scheduleFinalization(delayMs: 120)
+        } else {
+            let audioSeconds = Double(bytes) / 32_000.0
+            let budgetMs = audioSeconds > 20 ? 2800 : 1800
+            lock.lock()
+            maxFinalizationDeadline = CFAbsoluteTimeGetCurrent() + Double(budgetMs) / 1000.0
+            lock.unlock()
+            scheduleFinalization(delayMs: budgetMs)
+        }
     }
 
     private func startPingTimer() {
@@ -482,9 +571,18 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
         lock.lock()
         defer { lock.unlock() }
         guard !isCompleted, !isCancelled else { return }
+        var effectiveDelayMs = max(10, delayMs)
+        if maxFinalizationDeadline > 0 {
+            let remainingMs = Int(((maxFinalizationDeadline - CFAbsoluteTimeGetCurrent()) * 1000.0).rounded())
+            if remainingMs <= 10 {
+                effectiveDelayMs = 10
+            } else {
+                effectiveDelayMs = min(effectiveDelayMs, remainingMs)
+            }
+        }
         finalizationTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
-        timer.schedule(deadline: .now() + .milliseconds(delayMs))
+        timer.schedule(deadline: .now() + .milliseconds(effectiveDelayMs))
         timer.setEventHandler { [weak self] in
             self?.finishAndComplete()
         }
@@ -500,7 +598,7 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
     }
 
     public static func normalizeTokens(_ text: String) -> [String] {
-        let lower = text.lowercased(with: Locale(identifier: "tr_TR"))
+        let lower = text.lowercased(with: turkishLocale)
         var cleaned = ""
         cleaned.reserveCapacity(lower.count)
         for char in lower {
@@ -554,7 +652,7 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
         let maximumCleanupWords = 256
         trimmed.enumerateSubstrings(in: trimmed.startIndex..<trimmed.endIndex, options: .byWords) { substring, range, _, stop in
             if let word = substring {
-                wordTokens.append(word.lowercased(with: Locale(identifier: "tr_TR")))
+                wordTokens.append(word.lowercased(with: turkishLocale))
                 wordRanges.append(range)
                 if wordTokens.count > maximumCleanupWords { stop = true }
             }
@@ -646,15 +744,13 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
 
         let ws = webSocketTask
         webSocketTask = nil
-        let sess = session
-        session = nil
         let cb = onCompletion
         onCompletion = nil
         onInterim = nil
         lock.unlock()
 
+        LiveWebSocketPool.gemini.unregister(task: ws)
         ws?.cancel(with: .normalClosure, reason: nil)
-        sess?.finishTasksAndInvalidate()
 
         // No text processing while holding the socket/cancellation lock.
         let cleanupStarted = ProcessInfo.processInfo.systemUptime
@@ -688,23 +784,25 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
         modelTurnFallbackText = ""
         let ws = webSocketTask
         webSocketTask = nil
-        let sess = session
-        session = nil
         onCompletion = nil
         onInterim = nil
         lock.unlock()
 
+        LiveWebSocketPool.gemini.unregister(task: ws)
         ws?.cancel(with: .goingAway, reason: nil)
-        sess?.invalidateAndCancel()
     }
 
-    public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+    private func recordServerClose(code closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         lock.lock()
         self.serverCloseCode = closeCode
         if let reason = reason, let str = String(data: reason, encoding: .utf8), !str.isEmpty {
             self.serverCloseReason = str
         }
         lock.unlock()
+    }
+
+    public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        recordServerClose(code: closeCode, reason: reason)
     }
 
     private func notifyCompletion(success: Bool, text: String, error: String?) {
@@ -723,15 +821,13 @@ public final class LiveGeminiStreamSession: NSObject, URLSessionWebSocketDelegat
         let latency = CFAbsoluteTimeGetCurrent() - startTime
         let ws = webSocketTask
         webSocketTask = nil
-        let sess = session
-        session = nil
         let cb = onCompletion
         onCompletion = nil
         onInterim = nil
         lock.unlock()
 
+        LiveWebSocketPool.gemini.unregister(task: ws)
         ws?.cancel(with: .goingAway, reason: nil)
-        sess?.invalidateAndCancel()
 
         let result = TranscriptionResult(
             success: success,
@@ -1357,6 +1453,7 @@ public class Transcriber {
     }()
 
     private let seda = SedaTranscriber()
+    private let qwenASR = QwenASRTranscriber()
 
     private init() {}
 
@@ -1397,6 +1494,7 @@ public class Transcriber {
 
     public func cancel() {
         seda.cancel()
+        qwenASR.cancel()
         lock.lock()
         defer { lock.unlock() }
         batchGeneration &+= 1
@@ -1413,7 +1511,7 @@ public class Transcriber {
         completion: @escaping (TranscriptionResult) -> Void
     ) -> LiveGeminiStreamSession? {
         let apiKey = config.gemini_api_key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = config.gemini_model.isEmpty ? "gemini-3.5-transcribe-live" : config.gemini_model
+        let model = config.gemini_model.isEmpty ? ConfigManager.defaultGeminiLiveModel : config.gemini_model
 
         guard !apiKey.isEmpty else {
             completion(TranscriptionResult(
@@ -1444,6 +1542,42 @@ public class Transcriber {
         return session
     }
 
+    public func startLiveAssemblyAISession(
+        config: AppConfig,
+        onInterim: ((String) -> Void)? = nil,
+        completion: @escaping (TranscriptionResult) -> Void
+    ) -> LiveAssemblyAIStreamSession? {
+        let apiKey = config.assemblyai_api_key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = config.assemblyai_model.isEmpty ? ConfigManager.defaultAssemblyAIModel : config.assemblyai_model
+
+        guard !apiKey.isEmpty else {
+            completion(TranscriptionResult(
+                success: false,
+                text: "",
+                latency: 0,
+                error: "AssemblyAI API anahtarı girilmemiş! Lütfen Ayarlar menüsünden API anahtarınızı girin.",
+                provider: "AssemblyAI",
+                model: model
+            ))
+            return nil
+        }
+
+        let session = LiveAssemblyAIStreamSession(
+            apiKey: apiKey,
+            model: model,
+            language: config.language
+        )
+        session.onInterim = onInterim
+        session.onCompletion = completion
+
+        lock.lock()
+        activeLiveSession = session
+        lock.unlock()
+
+        session.start()
+        return session
+    }
+
     public func startLiveSedaSession(
         config: AppConfig,
         onInterim: ((String) -> Void)? = nil,
@@ -1454,6 +1588,42 @@ public class Transcriber {
         activeLiveSession = session
         lock.unlock()
         return session
+    }
+
+    public func startLiveQwenASRSession(
+        config: AppConfig,
+        onInterim: ((String) -> Void)? = nil,
+        completion: @escaping (TranscriptionResult) -> Void
+    ) -> any LiveStreamSession {
+        let session = qwenASR.startLive(
+            model: config.qwen_model,
+            language: config.language,
+            customVocabulary: config.custom_vocabulary,
+            onInterim: onInterim,
+            completion: completion
+        )
+        lock.lock()
+        activeLiveSession = session
+        lock.unlock()
+        return session
+    }
+
+    public func warmQwenASR(config: AppConfig) {
+        qwenASR.warm(model: config.qwen_model)
+    }
+
+    public func stopQwenASRWorker() {
+        qwenASR.stopWorker()
+    }
+
+    /// Qwen3-ASR ANE motorunun anlık yükleme durumu (menü / HUD / ayarlar için).
+    public var qwenASREngineState: QwenASREngineState {
+        qwenASR.engineState
+    }
+
+    /// Yükleme durumu değiştiğinde (ana thread'de) çağrılacak gözlemciyi kaydeder.
+    public func setQwenASREngineStateObserver(_ observer: @escaping (QwenASREngineState) -> Void) {
+        qwenASR.onEngineStateChanged = observer
     }
 
     public func warmAppleSpeech(language: String) {
@@ -1539,18 +1709,29 @@ public class Transcriber {
         let provider = TranscriptionProviderRegistry.normalize(config.provider)
         switch provider {
         case "gemini":
-            let model = config.gemini_model.isEmpty ? "gemini-3.5-transcribe-live" : config.gemini_model
-            if ConfigManager.isGeminiLiveModel(model) {
-                transcribeGeminiLive(audioData: audioData, config: config, targetContext: targetContext, completion: completion)
-            } else {
-                transcribeGemini(audioData: audioData, config: config, targetContext: targetContext, completion: completion)
-            }
+            // Tamamlanmış WAV dosyası (toplu deşifre veya kopan canlı WebSocket yedeği)
+            // için doğrudan hızlı REST (gemini-transcribe-1, ~0.6 sn) kullanılır; tüm
+            // kaydı ikinci bir WebSocket üzerinden tekrar akıtmak 5-6 sn gecikme ve 1011
+            // sunucu kesintisine yol açıyordu.
+            transcribeGemini(audioData: audioData, config: config, targetContext: targetContext, completion: completion)
         case "groq":
             transcribeGroq(audioData: audioData, config: config, completion: completion)
         case "assemblyai":
-            transcribeAssemblyAI(audioData: audioData, config: config, completion: completion)
+            if ConfigManager.isAssemblyAILiveModel(config.assemblyai_model) {
+                transcribeAssemblyAIRealtime(audioData: audioData, config: config, completion: completion)
+            } else {
+                transcribeAssemblyAI(audioData: audioData, config: config, completion: completion)
+            }
         case "seda":
             seda.transcribe(audioData: audioData, language: config.language, completion: completion)
+        case "qwen_asr":
+            qwenASR.transcribe(
+                audioData: audioData,
+                model: config.qwen_model,
+                language: config.language,
+                customVocabulary: config.custom_vocabulary,
+                completion: completion
+            )
         default:
             transcribeAppleSpeech(audioData: audioData, config: config, completion: completion)
         }
@@ -1565,7 +1746,7 @@ public class Transcriber {
         completion: @escaping (TranscriptionResult) -> Void
     ) {
         let apiKey = config.gemini_api_key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = config.gemini_model.isEmpty ? "gemini-3.5-transcribe-live" : config.gemini_model
+        let model = config.gemini_model.isEmpty ? ConfigManager.defaultGeminiLiveModel : config.gemini_model
 
         guard !apiKey.isEmpty else {
             completion(TranscriptionResult(
@@ -1597,8 +1778,11 @@ public class Transcriber {
         session.onCompletion = { [weak self] result in
             if result.success {
                 completion(result)
-            } else if let err = result.error, err.contains("quota") || err.contains("exceeded") || err.contains("429") {
-                // Kota aşımında doğrudan hatayı ilet
+            } else if let err = result.error,
+                      err.contains("quota") || err.contains("exceeded") || err.contains("429") ||
+                      err.contains("service account") || err.contains("API key not valid") ||
+                      err.contains("UNAUTHENTICATED") || err.contains("401") {
+                // Kota veya kimlik doğrulama hatasında doğrudan hatayı ilet
                 completion(result)
             } else {
                 // Diğer ağ ve soket kopmalarında REST fallback dene
@@ -1937,6 +2121,23 @@ public class Transcriber {
         assemblySession.dataTask(with: request) { _, _, _ in }.resume()
     }
 
+    /// Canlı WebSocket oturumlarının kullanacağı ortak `URLSession` havuzunda
+    /// DNS + TCP + TLS 1.3 oturum biletini önceden ısıtır.
+    public func warmLiveWebSocket(provider: String) {
+        switch provider {
+        case "gemini":
+            if let url = URL(string: "https://generativelanguage.googleapis.com/") {
+                LiveWebSocketPool.gemini.warmTLS(url: url)
+            }
+        case "assemblyai":
+            if let url = URL(string: "https://streaming.assemblyai.com/") {
+                LiveWebSocketPool.assemblyAI.warmTLS(url: url)
+            }
+        default:
+            break
+        }
+    }
+
     /// Groq ve Gemini REST için DNS/TCP/TLS el sıkışmasını kullanıcı konuşurken
     /// tamamlar; deşifre isteği `httpSession` havuzundaki sıcak bağlantıyı kullanır.
     /// Yanıtın içeriği önemsizdir (401/404 da bağlantıyı açar).
@@ -1952,6 +2153,63 @@ public class Transcriber {
         request.httpMethod = "HEAD"
         request.timeoutInterval = 5.0
         httpSession.dataTask(with: request) { _, _, _ in }.resume()
+    }
+
+    public func transcribeAssemblyAIRealtime(
+        audioData: Data,
+        config: AppConfig,
+        completion: @escaping (TranscriptionResult) -> Void
+    ) {
+        let apiKey = config.assemblyai_api_key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = config.assemblyai_model.isEmpty ? ConfigManager.defaultAssemblyAIModel : config.assemblyai_model
+
+        guard !apiKey.isEmpty else {
+            completion(TranscriptionResult(
+                success: false,
+                text: "",
+                latency: 0,
+                error: "AssemblyAI API anahtarı girilmemiş! Lütfen Ayarlar menüsünden API anahtarınızı girin.",
+                provider: "AssemblyAI",
+                model: model
+            ))
+            return
+        }
+
+        let pcmData: Data
+        if audioData.count > 44, String(data: audioData.prefix(4), encoding: .ascii) == "RIFF" {
+            pcmData = audioData.subdata(in: 44..<audioData.count)
+        } else {
+            pcmData = audioData
+        }
+
+        let session = LiveAssemblyAIStreamSession(
+            apiKey: apiKey,
+            model: model,
+            language: config.language
+        )
+        session.onCompletion = { [weak self] result in
+            if result.success {
+                completion(result)
+            } else {
+                print("[AssemblyAIRealtime] WebSocket başarısız (\(result.error ?? "")), Dictation API fallback deneniyor...")
+                self?.transcribeAssemblyAI(audioData: audioData, config: config, completion: completion)
+            }
+        }
+
+        lock.lock()
+        activeLiveSession = session
+        lock.unlock()
+
+        session.start()
+
+        let chunkSize = 3200
+        var offset = 0
+        while offset < pcmData.count {
+            let end = min(offset + chunkSize, pcmData.count)
+            session.sendAudioChunk(pcmData.subdata(in: offset..<end))
+            offset = end
+        }
+        session.finishAudio()
     }
 
     public func transcribeAssemblyAI(
@@ -2251,14 +2509,15 @@ public class Transcriber {
         audioData: Data,
         config: AppConfig,
         targetContext: TargetContext? = nil,
+        overrideModel: String? = nil,
         completion: @escaping (TranscriptionResult) -> Void
     ) {
         let apiKey = config.gemini_api_key.trimmingCharacters(in: .whitespacesAndNewlines)
-        var model = config.gemini_model.isEmpty ? "gemini-3.5-transcribe" : config.gemini_model
-        if !ConfigManager.supportsGeminiGenerateContent(model: model) {
+        var model = overrideModel ?? (config.gemini_model.isEmpty ? ConfigManager.defaultGeminiRESTModel : config.gemini_model)
+        if overrideModel == nil && !ConfigManager.supportsGeminiGenerateContent(model: model) {
             // Live-only models do not expose generateContent. Use the audio
             // transcription REST model only as a transport fallback.
-            model = "gemini-3.5-transcribe"
+            model = ConfigManager.defaultGeminiRESTModel
         }
 
         guard !apiKey.isEmpty else {
@@ -2425,6 +2684,18 @@ public class Transcriber {
                     ))
                 }
             } else {
+                let isTransientServerOverload = [500, 502, 503, 504].contains(httpResponse.statusCode)
+                if isTransientServerOverload && overrideModel == nil && model == ConfigManager.defaultGeminiRESTModel {
+                    print("[Gemini] ⚠️ \(model) geçici yoğunluk (HTTP \(httpResponse.statusCode)), gemini-3.5-transcribe yedeğine geçiliyor...")
+                    self?.transcribeGeminiChunk(
+                        audioData: audioData,
+                        config: config,
+                        targetContext: targetContext,
+                        overrideModel: "gemini-3.5-transcribe",
+                        completion: completion
+                    )
+                    return
+                }
                 let errObj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any]
                 let message = (errObj?["message"] as? String) ?? (String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)")
                 completion(TranscriptionResult(

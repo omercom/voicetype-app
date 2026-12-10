@@ -26,8 +26,8 @@ public enum AssemblyAIDictationError: Error, Equatable, LocalizedError {
 public enum AssemblyAIDictation {
     public static let endpoint = URL(string: "https://dictation.assemblyai.com/v1/transcribe/live")!
     /// Dictation API does not expose model selection, but AssemblyAI documents
-    /// that the service runs on Universal-3.5 Pro.
-    public static let model = "universal-3.5-pro"
+    /// that the service runs on Universal-3.6 Pro.
+    public static let model = "universal-3.6-pro"
     public static let maximumAudioDuration: TimeInterval = 120
     public static let requiredBitsPerSample = 16
 

@@ -11,6 +11,9 @@ final class TranscriptionProviderRegistryTests: XCTestCase {
 
     func testNormalizeMapsKnownProviderIDs() {
         XCTAssertEqual(TranscriptionProviderRegistry.normalize("apple"), "apple")
+        XCTAssertEqual(TranscriptionProviderRegistry.normalize("qwen_asr"), "qwen_asr")
+        XCTAssertEqual(TranscriptionProviderRegistry.normalize("whisper_ane"), "qwen_asr")
+        XCTAssertEqual(TranscriptionProviderRegistry.normalize("qwen"), "qwen_asr")
         XCTAssertEqual(TranscriptionProviderRegistry.normalize("gemini"), "gemini")
         XCTAssertEqual(TranscriptionProviderRegistry.normalize("groq"), "groq")
         XCTAssertEqual(TranscriptionProviderRegistry.normalize("assemblyai"), "assemblyai")
@@ -18,6 +21,8 @@ final class TranscriptionProviderRegistryTests: XCTestCase {
 
     func testNormalizeIsCaseAndWhitespaceInsensitive() {
         XCTAssertEqual(TranscriptionProviderRegistry.normalize("  GEMINI  "), "gemini")
+        XCTAssertEqual(TranscriptionProviderRegistry.normalize("  QWEN_ASR  "), "qwen_asr")
+        XCTAssertEqual(TranscriptionProviderRegistry.normalize("  WHISPER_ANE  "), "qwen_asr")
         XCTAssertEqual(TranscriptionProviderRegistry.normalize("Groq"), "groq")
         XCTAssertEqual(TranscriptionProviderRegistry.normalize("AssemblyAI"), "assemblyai")
     }
@@ -72,6 +77,22 @@ final class TranscriptionProviderRegistryTests: XCTestCase {
         XCTAssertTrue(descriptor.capabilities.contains(.onDevice))
         XCTAssertTrue(descriptor.capabilities.contains(.hotwords))
         XCTAssertFalse(descriptor.capabilities.contains(.requiresAPIKey))
+    }
+
+    func testQwenASRSupportsOnDeviceStreamingAndHotwordsWithoutAPIKeyOrApplePermission() {
+        let descriptor = TranscriptionProviderRegistry.descriptor(for: "qwen_asr")
+        XCTAssertTrue(descriptor.capabilities.contains(.streaming))
+        XCTAssertTrue(descriptor.capabilities.contains(.batch))
+        XCTAssertTrue(descriptor.capabilities.contains(.onDevice))
+        XCTAssertTrue(descriptor.capabilities.contains(.hotwords))
+        XCTAssertTrue(descriptor.capabilities.contains(.languageDetection))
+        XCTAssertFalse(descriptor.capabilities.contains(.requiresAPIKey))
+        XCTAssertFalse(descriptor.capabilities.contains(.requiresSpeechPermission))
+        XCTAssertEqual(descriptor.processingMode, .realtimeBoost)
+        var config = AppConfig.defaultConfig
+        config.groq_api_key = "groq-key"
+        config.gemini_api_key = "gemini-key"
+        XCTAssertNil(descriptor.apiKey(in: config))
     }
 
     func testGroqSupportsBatchOnlyAndRequiresAPIKey() {

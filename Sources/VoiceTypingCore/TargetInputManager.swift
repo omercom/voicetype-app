@@ -443,6 +443,40 @@ public class TargetInputManager {
         )
     }
 
+    /// Electron/Chromium uygulamalarında `AXManualAccessibility` açıldığında veya
+    /// düzenleyici DOM düğümü yeniden bağlandığında kayıt başında yakalanan `target.element`
+    /// bayatlayabilir (`kAXErrorInvalidUIElement`). Aynı doğrulanmış hedef içindeki canlı
+    /// odaklanmış öğeyi döndürerek yapıştırma doğrulamasının 3 sn `unverifiable` beklemesini önler.
+    public func resolvedLiveElement(for target: TargetContext?) -> AXUIElement? {
+        guard let target else { return nil }
+        if target.role == "AXFallbackApp" {
+            return target.element
+        }
+        AXUIElementSetMessagingTimeout(target.element, 0.25)
+        var roleRef: CFTypeRef?
+        let originalAlive = AXUIElementCopyAttributeValue(target.element, kAXRoleAttribute as CFString, &roleRef) == .success
+        if originalAlive {
+            var valueRef: CFTypeRef?
+            var countRef: CFTypeRef?
+            var selRef: CFTypeRef?
+            let originalReadable =
+                AXUIElementCopyAttributeValue(target.element, kAXValueAttribute as CFString, &valueRef) == .success ||
+                AXUIElementCopyAttributeValue(target.element, kAXNumberOfCharactersAttribute as CFString, &countRef) == .success ||
+                AXUIElementCopyAttributeValue(target.element, kAXSelectedTextRangeAttribute as CFString, &selRef) == .success
+            if originalReadable {
+                return target.element
+            }
+        }
+        if verify(target) == .same, let focused = focusedElement() {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(focused, &pid) == .success, pid == target.pid {
+                AXUIElementSetMessagingTimeout(focused, 0.25)
+                return focused
+            }
+        }
+        return target.element
+    }
+
     static func assessTarget(
         expectedPID: pid_t, focusedPID: pid_t?, sameElement: Bool,
         sameWindow: Bool?, expectedPageURL: String?, currentPageURL: String?

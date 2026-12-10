@@ -114,7 +114,10 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var geminiModelPopUp: NSPopUpButton!
     private var geminiStatusLabel: NSTextField!
     private var assemblyAIKeyField: NSTextField!
+    private var assemblyAIModelPopUp: NSPopUpButton!
     private var assemblyAIStatusLabel: NSTextField!
+    private var qwenModelPopUp: NSPopUpButton!
+    private var qwenStatusLabel: NSTextField!
     private var geminiModelOptions: [ModelOption] = ConfigManager.availableGeminiModels
 
     // Tab: Gelişmiş & Kısayollar (Advanced & Snippets)
@@ -133,7 +136,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var voiceSnippetsScrollView: NSScrollView!
     private var restoreClipboardCheckbox: NSButton!
     private var repasteShortcutCheckbox: NSButton!
-    private var micLingerPopUp: NSPopUpButton!
     private var capsLockDictationCheckbox: NSButton!
     private var mouseTriggerPopUp: NSPopUpButton!
 
@@ -160,7 +162,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var neuralDenoiserCheckbox: NSButton!
     private var neuralDenoiserModelPopUp: NSPopUpButton!
     private var neuralVADCheckbox: NSButton!
-    private var preRollBufferCheckbox: NSButton!
     private var micHardwareReadoutLabel: NSTextField!
     private var optimizeMicGainButton: NSButton!
 
@@ -961,7 +962,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let container = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 1150))
+        let container = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 1295))
         scrollView.documentView = container
 
         // 1. Dikte Sağlayıcı (Active Provider · Sağ ⌘)
@@ -984,9 +985,10 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         // Gizli yedek popup
         providerPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 14, width: 440, height: 26), pullsDown: false)
         providerPopUp.addItem(withTitle: "Apple Speech (Canlı Akış / 0 Kota)")
+        providerPopUp.addItem(withTitle: "Qwen3-ASR (ANE · Çevrimdışı)")
         providerPopUp.addItem(withTitle: "Google Gemini Live (Canlı Akış)")
         providerPopUp.addItem(withTitle: "Groq Whisper (whisper-large-v3)")
-        providerPopUp.addItem(withTitle: "AssemblyAI Dictation API (Universal-3.5 Pro)")
+        providerPopUp.addItem(withTitle: "AssemblyAI (STT 3.7 Realtime / Dictation)")
         providerPopUp.addItem(withTitle: "Harfiyen · Seda-v0.2 (Yerel Türkçe)")
         providerPopUp.isHidden = true
         container.addSubview(providerPopUp)
@@ -1258,11 +1260,13 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         assemblyAIKeyField.delegate = self
         container.addSubview(assemblyAIKeyField)
 
-        let assemblyModelLabel = NSTextField(labelWithString: "Dictation API · Universal-3.5 Pro tabanlı · Gönderime hazır metin")
-        assemblyModelLabel.frame = NSRect(x: 175, y: 847, width: 440, height: 20)
-        assemblyModelLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        assemblyModelLabel.textColor = .secondaryLabelColor
-        container.addSubview(assemblyModelLabel)
+        assemblyAIModelPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 845, width: 440, height: 26), pullsDown: false)
+        for m in ConfigManager.availableAssemblyAIModels {
+            assemblyAIModelPopUp.addItem(withTitle: m.name)
+        }
+        assemblyAIModelPopUp.target = self
+        assemblyAIModelPopUp.action = #selector(autoSave)
+        container.addSubview(assemblyAIModelPopUp)
 
         let testAssemblyBtn = NSButton(frame: NSRect(x: 175, y: 875, width: 145, height: 28))
         testAssemblyBtn.title = "Bağlantıyı Test Et"
@@ -1285,7 +1289,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         assemblyAIStatusLabel.maximumNumberOfLines = 2
         container.addSubview(assemblyAIStatusLabel)
 
-        let assemblyNote = createNoteLabel(text: "Kayıt bitince ham metin ve gönderime hazır temizlenmiş metin birlikte alınır; ses AssemblyAI bulutuna gönderilir.", y: 943)
+        let assemblyNote = createNoteLabel(text: "STT 3.7 Realtime canlı WebSocket akışı ile konuşurken anlık yazar; Dictation API ise kayıt bitince temizlenmiş metin döndürür.", y: 943)
         container.addSubview(assemblyNote)
 
         container.addSubview(createSeparator(y: 979))
@@ -1333,6 +1337,31 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         promptUnsupportedLabel.isHidden = true
         container.addSubview(promptUnsupportedLabel)
 
+        container.addSubview(createSeparator(y: 1118))
+
+        // 8. Qwen3-ASR (Apple Neural Engine)
+        let qwenSection = createSectionLabel(text: "Qwen3-ASR (ANE)", y: 1132)
+        container.addSubview(qwenSection)
+
+        qwenStatusLabel = NSTextField(labelWithString: "🟡 Durum kontrol ediliyor...")
+        qwenStatusLabel.frame = NSRect(x: 175, y: 1130, width: 440, height: 20)
+        qwenStatusLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        qwenStatusLabel.textColor = .secondaryLabelColor
+        container.addSubview(qwenStatusLabel)
+
+        qwenModelPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 1156, width: 440, height: 26), pullsDown: false)
+        for m in ConfigManager.availableQwenModels {
+            qwenModelPopUp.addItem(withTitle: m.name)
+            qwenModelPopUp.lastItem?.representedObject = m.id
+        }
+        qwenModelPopUp.target = self
+        qwenModelPopUp.action = #selector(qwenModelChanged(_:))
+        container.addSubview(qwenModelPopUp)
+
+        let qwenNote = createNoteLabel(text: "Apple Neural Engine (CoreML) üzerinde %100 yerel ve süreç-içi çalışır; Python gerekmez, Türkçe + İngilizce teknik terimleri ve Özel Sözlük bağlamını doğrudan çözer.", y: 1188)
+        qwenNote.frame = NSRect(x: 175, y: 1188, width: 440, height: 34)
+        container.addSubview(qwenNote)
+
         return scrollView
     }
 
@@ -1342,6 +1371,15 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             providerNoteLabel.stringValue = AppleSpeechAnalyzerSupport.isAvailableOnCurrentOS
                 ? "🍎 Apple (Çevrimdışı): İnternet gerektirmez, ücretsizdir ve süre sınırı olmadan Mac'inizde çalışır."
                 : "🍎 Apple: Mac'inizde yerel konuşma tanıma ile çalışır. Ücretsizdir; konuşma izni gerekir."
+        case "qwen_asr":
+            let modelID = selectedQwenModelID
+            let name = QwenASRTranscriber.displayName(for: modelID)
+            let setupScript = (QwenASRTranscriber.effectiveModelID(modelID) == QwenASRTranscriber.fastModelID)
+                ? "./scripts/setup-qwen-asr-0.6b-ane.sh"
+                : "./scripts/setup-qwen-asr-ane.sh"
+            providerNoteLabel.stringValue = QwenASRTranscriber.isInstalled(model: modelID)
+                ? "🧠 \(name): %100 çevrimdışı CoreML ANE üzerinde canlı önizlemeyle çalışır; Türkçe + İngilizce teknik terimleri ve Özel Sözlük bağlamını çözer."
+                : "⚠️ \(name) henüz kurulmadı. Terminalde \(setupScript) çalıştırın."
         case "gemini":
             providerNoteLabel.stringValue = "✨ Google Gemini: API anahtarı ve internet bağlantısı gerekir; seçili modele göre canlı veya normal deşifre kullanılır."
         case "groq":
@@ -1394,6 +1432,31 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         } else {
             groqStatusLabel.stringValue = "🟢 API anahtarı girildi · Kullanımdan önce bağlantıyı test edin"
             groqStatusLabel.textColor = .systemGreen
+        }
+
+        let qwenID = selectedQwenModelID
+        let qwenName = QwenASRTranscriber.displayName(for: qwenID)
+        if QwenASRTranscriber.isInstalled(model: qwenID) {
+            switch Transcriber.shared.qwenASREngineState {
+            case .ready:
+                qwenStatusLabel?.stringValue = "🟢 Hazır · ANE'de yüklü (\(qwenName) · Türkçe + İngilizce)"
+                qwenStatusLabel?.textColor = .systemGreen
+            case .loading:
+                qwenStatusLabel?.stringValue = "🟡 Yükleniyor (\(qwenName) · CoreML ANE…)"
+                qwenStatusLabel?.textColor = .systemOrange
+            case .idle:
+                qwenStatusLabel?.stringValue = "🟢 Kurulu (\(qwenName) · Türkçe + İngilizce)"
+                qwenStatusLabel?.textColor = .systemGreen
+            case .failed(let message):
+                qwenStatusLabel?.stringValue = "🔴 Yükleme hatası: \(message)"
+                qwenStatusLabel?.textColor = .systemRed
+            }
+        } else {
+            let script = (QwenASRTranscriber.effectiveModelID(qwenID) == QwenASRTranscriber.fastModelID)
+                ? "./scripts/setup-qwen-asr-0.6b-ane.sh"
+                : "./scripts/setup-qwen-asr-ane.sh"
+            qwenStatusLabel?.stringValue = "🟡 Kurulu değil · \(script) çalıştırın"
+            qwenStatusLabel?.textColor = .systemOrange
         }
     }
 
@@ -1495,6 +1558,19 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
     @objc private func groqModelChanged(_ sender: NSPopUpButton) {
         updateSystemPromptVisibility()
+        autoSave()
+    }
+
+    private var selectedQwenModelID: String {
+        if let id = qwenModelPopUp?.selectedItem?.representedObject as? String, !id.isEmpty {
+            return id
+        }
+        return QwenASRTranscriber.defaultModel
+    }
+
+    @objc private func qwenModelChanged(_ sender: NSPopUpButton) {
+        updateProviderStatusLabels()
+        updateProviderNote(for: selectedProviderID)
         autoSave()
     }
 
@@ -1767,38 +1843,24 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
         container.addSubview(createSeparator(y: 646))
 
-        // 7. Anlık Mikrofon & Ek Tetikleyiciler
-        let quickMicLabel = createSectionLabel(text: "Anlık Mikrofon", y: 662)
+        // 7. Ek Tetikleyiciler
+        let quickMicLabel = createSectionLabel(text: "Ek Tetikleyiciler", y: 662)
         container.addSubview(quickMicLabel)
-
-        micLingerPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 658, width: 260, height: 26), pullsDown: false)
-        micLingerPopUp.addItem(withTitle: "Kapalı (her kayıtta kapat)")
-        micLingerPopUp.addItem(withTitle: "20 saniye sıcak tut (önerilen)")
-        micLingerPopUp.addItem(withTitle: "60 saniye sıcak tut")
-        micLingerPopUp.target = self
-        micLingerPopUp.action = #selector(micLingerChanged(_:))
-        container.addSubview(micLingerPopUp)
-
-        let micLingerNote = createNoteLabel(
-            text: "Dahili veya kablolu mikrofonda art arda dikteleri ~0 ms gecikmeyle başlatır (Bluetooth kulaklıklarda ses kalitesi için otomatik kapatılır).",
-            y: 688
-        )
-        container.addSubview(micLingerNote)
 
         capsLockDictationCheckbox = NSButton(
             checkboxWithTitle: "Caps Lock ile eller serbest dikte (bas-konuş olmadan aç/kapat)",
             target: self,
             action: #selector(checkboxChanged(_:))
         )
-        capsLockDictationCheckbox.frame = NSRect(x: 175, y: 724, width: 440, height: 18)
+        capsLockDictationCheckbox.frame = NSRect(x: 175, y: 662, width: 440, height: 18)
         container.addSubview(capsLockDictationCheckbox)
 
         let mouseLabel = NSTextField(labelWithString: "Ek Fare Tuşu:")
-        mouseLabel.frame = NSRect(x: 175, y: 752, width: 95, height: 20)
+        mouseLabel.frame = NSRect(x: 175, y: 690, width: 95, height: 20)
         mouseLabel.font = NSFont.systemFont(ofSize: 11)
         container.addSubview(mouseLabel)
 
-        mouseTriggerPopUp = NSPopUpButton(frame: NSRect(x: 270, y: 748, width: 215, height: 26), pullsDown: false)
+        mouseTriggerPopUp = NSPopUpButton(frame: NSRect(x: 270, y: 686, width: 215, height: 26), pullsDown: false)
         mouseTriggerPopUp.addItem(withTitle: "Kapalı")
         mouseTriggerPopUp.addItem(withTitle: "Fare Yan Tuş 4 (Geri)")
         mouseTriggerPopUp.addItem(withTitle: "Fare Yan Tuş 5 (İleri)")
@@ -1807,8 +1869,8 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(mouseTriggerPopUp)
 
         let mouseNote = createNoteLabel(
-            text: "MacBook Mikrofon/Dikte tuşunu Genel sekmesindeki Tetikleyici listesinden de seçebilirsiniz.",
-            y: 780
+            text: "Mikrofon her kayıt sonunda anında kapatılır; ses grafı hazır (prepared) tutularak düşük gecikmeyle başlar.",
+            y: 718
         )
         container.addSubview(mouseNote)
 
@@ -1822,28 +1884,12 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         return scrollView
     }
 
-    private func selectedMicLingerSeconds() -> Int {
-        switch micLingerPopUp.indexOfSelectedItem {
-        case 0: return 0
-        case 2: return 60
-        default: return 20
-        }
-    }
-
     private func selectedMouseTriggerButton() -> Int {
         switch mouseTriggerPopUp.indexOfSelectedItem {
         case 1: return 3
         case 2: return 4
         default: return 0
         }
-    }
-
-    @objc private func micLingerChanged(_ sender: NSPopUpButton) {
-        let secs = selectedMicLingerSeconds()
-        if secs == 0 {
-            AudioRecorder.shared.releaseLinger()
-        }
-        ConfigManager.shared.update { $0.keep_microphone_warm_seconds = secs }
     }
 
     @objc private func mouseTriggerChanged(_ sender: NSPopUpButton) {
@@ -2124,26 +2170,18 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         neuralVADCheckbox.frame = NSRect(x: 175, y: 478, width: 440, height: 18)
         container.addSubview(neuralVADCheckbox)
 
-        preRollBufferCheckbox = NSButton(
-            checkboxWithTitle: "250 ms Ön-Tampon (Pre-Roll · Sıcak Beklemede İlk Heceyi Korur)",
-            target: self,
-            action: #selector(checkboxChanged(_:))
-        )
-        preRollBufferCheckbox.frame = NSRect(x: 175, y: 500, width: 440, height: 18)
-        container.addSubview(preRollBufferCheckbox)
-
-        let gainLabel = createSectionLabel(text: "Donanım Kazancı", y: 530)
+        let gainLabel = createSectionLabel(text: "Donanım Kazancı", y: 508)
         container.addSubview(gainLabel)
 
         micHardwareReadoutLabel = NSTextField(wrappingLabelWithString: "Mikrofon donanım bilgisi taranıyor...")
-        micHardwareReadoutLabel.frame = NSRect(x: 175, y: 527, width: 280, height: 34)
+        micHardwareReadoutLabel.frame = NSRect(x: 175, y: 505, width: 280, height: 34)
         micHardwareReadoutLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         micHardwareReadoutLabel.textColor = .secondaryLabelColor
         micHardwareReadoutLabel.maximumNumberOfLines = 2
         micHardwareReadoutLabel.lineBreakMode = .byTruncatingMiddle
         container.addSubview(micHardwareReadoutLabel)
 
-        optimizeMicGainButton = NSButton(frame: NSRect(x: 462, y: 528, width: 153, height: 28))
+        optimizeMicGainButton = NSButton(frame: NSRect(x: 462, y: 506, width: 153, height: 28))
         optimizeMicGainButton.title = "Kazancı %75 Yap"
         optimizeMicGainButton.bezelStyle = .rounded
         optimizeMicGainButton.target = self
@@ -2152,13 +2190,13 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
         let dspNote = createNoteLabel(
             text: "Standart mod AUHAL + 80 Hz HPF + yerel CoreML (DPDFNet & Silero VAD) ile müziği bozmaz ve tamamen çevrimdışı çalışır.",
-            y: 569
+            y: 547
         )
-        dspNote.frame = NSRect(x: 175, y: 569, width: 440, height: 32)
+        dspNote.frame = NSRect(x: 175, y: 547, width: 440, height: 32)
         container.addSubview(dspNote)
 
         let tipLabel = NSTextField(labelWithString: "💡 İzinler tamamlandığında Sistem Ayarları gizlenir; açık işleriniz sonlandırılmaz.")
-        tipLabel.frame = NSRect(x: 175, y: 609, width: 440, height: 20)
+        tipLabel.frame = NSRect(x: 175, y: 587, width: 440, height: 20)
         tipLabel.font = NSFont.systemFont(ofSize: 10.5)
         tipLabel.textColor = .tertiaryLabelColor
         container.addSubview(tipLabel)
@@ -2502,6 +2540,11 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
         // AssemblyAI
         assemblyAIKeyField.stringValue = cfg.assemblyai_api_key
+        if let idx = ConfigManager.availableAssemblyAIModels.firstIndex(where: { $0.id == cfg.assemblyai_model }) {
+            assemblyAIModelPopUp.selectItem(at: idx)
+        } else {
+            assemblyAIModelPopUp.selectItem(at: 0)
+        }
 
         // Gemini
         geminiKeyField.stringValue = cfg.gemini_api_key
@@ -2509,6 +2552,16 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             geminiModelPopUp.selectItem(at: idx)
         } else {
             geminiModelPopUp.selectItem(at: 0)
+        }
+
+        // Qwen3-ASR
+        let qwenModel = QwenASRTranscriber.effectiveModel(cfg.qwen_model)
+        if let qIdx = qwenModelPopUp?.itemArray.firstIndex(where: {
+            ($0.representedObject as? String) == qwenModel
+        }) {
+            qwenModelPopUp.selectItem(at: qIdx)
+        } else {
+            qwenModelPopUp?.selectItem(at: 0)
         }
 
         updateProviderStatusLabels()
@@ -2646,14 +2699,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         restoreClipboardCheckbox.state = cfg.restore_clipboard ? .on : .off
         repasteShortcutCheckbox.state = cfg.enable_repaste_shortcut ? .on : .off
 
-        // Gelişmiş: Anlık Mikrofon & Ek Tetikleyiciler
-        if cfg.keep_microphone_warm_seconds <= 0 {
-            micLingerPopUp.selectItem(at: 0)
-        } else if cfg.keep_microphone_warm_seconds >= 45 {
-            micLingerPopUp.selectItem(at: 2)
-        } else {
-            micLingerPopUp.selectItem(at: 1)
-        }
+        // Gelişmiş: Ek Tetikleyiciler
         capsLockDictationCheckbox.state = cfg.enable_caps_lock_dictation ? .on : .off
         switch cfg.mouse_trigger_button {
         case 3: mouseTriggerPopUp.selectItem(at: 1)
@@ -2680,7 +2726,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             neuralDenoiserModelPopUp.selectItem(at: 0)
         }
         neuralVADCheckbox.state = cfg.enable_neural_vad ? .on : .off
-        preRollBufferCheckbox.state = cfg.enable_pre_roll_buffer ? .on : .off
         updateMicProcessingControls()
         refreshMicHardwareReadout()
 
@@ -3084,6 +3129,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
                 } else {
                     testConfig.gemini_model = AppConfig.defaultConfig.gemini_model
                 }
+                testConfig.qwen_model = self.selectedQwenModelID
 
                 let lang = self.languageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !lang.isEmpty { testConfig.language = lang }
@@ -3214,7 +3260,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         }
         neuralDenoiserModelPopUp?.toolTip = "DPDFNet (2.4 MB, ~1% CPU): arka plan konuşması, trafik/korna ve fanda en yüksek netlik. GTCRN (520 KB): en düşük gecikme (16 ms)."
         neuralVADCheckbox?.toolTip = "CoreML Silero VAD v6: 32 ms karelerle insan sesini gürültüden ayırır ve tuş bırakma son-kuyruğunu akıllı yönetir."
-        preRollBufferCheckbox?.toolTip = "Sıcak bekleme (linger) sırasında son 250 ms sesi tutarak kısayola basıldığında ilk hecenin kesilmesini önler."
     }
 
     @objc private func optimizeMicGainClicked() {
@@ -3332,6 +3377,13 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             ? geminiModelOptions[geminiIdx].id
             : AppConfig.defaultConfig.gemini_model
 
+        let assemblyIdx = max(0, assemblyAIModelPopUp.indexOfSelectedItem)
+        let assemblyModel = (assemblyIdx < ConfigManager.availableAssemblyAIModels.count)
+            ? ConfigManager.availableAssemblyAIModels[assemblyIdx].id
+            : ConfigManager.defaultAssemblyAIModel
+
+        let qwenModel = selectedQwenModelID
+
         let language = languageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let enableTranslation = translationCheckbox.state == .on
         let targetLanguage = selectedTargetLanguageCode()
@@ -3401,6 +3453,8 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.assemblyai_api_key = assemblyAIKey
             cfg.groq_model = groqModel
             cfg.gemini_model = geminiModel
+            cfg.assemblyai_model = assemblyModel
+            cfg.qwen_model = qwenModel
             cfg.language = language.isEmpty ? "tr" : language
             cfg.enable_translation = enableTranslation
             cfg.translation_target_language = targetLanguage
@@ -3431,7 +3485,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.voice_snippets = snippets
             cfg.hud_style = selectedHudStyleString()
             cfg.hud_processing_effect = selectedProcessingEffectString()
-            cfg.keep_microphone_warm_seconds = selectedMicLingerSeconds()
+            cfg.keep_microphone_warm_seconds = 0
             cfg.enable_caps_lock_dictation = capsLockDictationCheckbox.state == .on
             cfg.mouse_trigger_button = selectedMouseTriggerButton()
             cfg.microphone_processing_mode = (micProcessingPopUp?.selectedItem?.representedObject as? String) ?? "auto"
@@ -3439,12 +3493,17 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.enable_neural_denoiser = (neuralDenoiserCheckbox?.state == .on)
             cfg.neural_denoiser_model = (neuralDenoiserModelPopUp?.selectedItem?.representedObject as? String) ?? "dpdfnet"
             cfg.enable_neural_vad = (neuralVADCheckbox?.state == .on)
-            cfg.enable_pre_roll_buffer = (preRollBufferCheckbox?.state == .on)
+            cfg.enable_pre_roll_buffer = false
         }
 
         AppDelegate.updateDockVisibility(showDock)
         SoundManager.shared.isEnabled = playSounds
         KeyListener.shared.resetState()
+        if selectedProvider == "qwen_asr" {
+            Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
+        } else {
+            Transcriber.shared.stopQwenASRWorker()
+        }
 
         if success {
             onConfigUpdated?()

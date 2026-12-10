@@ -114,6 +114,9 @@ public enum GeminiModelCatalog {
             let lhsLive = ConfigManager.isGeminiLiveModel(lhs.id)
             let rhsLive = ConfigManager.isGeminiLiveModel(rhs.id)
             if lhsLive != rhsLive { return lhsLive && !rhsLive }
+            let lhsLegacy = lhs.id.contains("3.5-transcribe")
+            let rhsLegacy = rhs.id.contains("3.5-transcribe")
+            if lhsLegacy != rhsLegacy { return !lhsLegacy && rhsLegacy }
             if lhs.id.contains("extended-thinking") != rhs.id.contains("extended-thinking") {
                 return !lhs.id.contains("extended-thinking")
             }
