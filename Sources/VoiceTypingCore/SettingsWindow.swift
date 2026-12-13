@@ -1657,7 +1657,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(autoSubmitKeyPopUp)
 
         let autoSubmitNote = createNoteLabel(
-            text: "ChatGPT, Claude, Cursor, Slack veya Terminal'de dikte yapıştırıldığı an mesajı/komutu el değmeden doğrudan gönderir.",
+            text: "ChatGPT, Cursor, Slack veya Terminal'de dikte yapıştırıldığı an mesajı/komutu el değmeden doğrudan gönderir.",
             y: 62
         )
         container.addSubview(autoSubmitNote)

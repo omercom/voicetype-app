@@ -193,7 +193,7 @@ final class PipelineEmpiricalStressTests: XCTestCase {
             "openai",
             "custom_llm",
             "deepseek",
-            "anthropic",
+            "other_vendor",
             "",
             "   ",
             "12345",

@@ -49,7 +49,7 @@ VoiceType arka planda sessizce menü çubuğunda bekler; yalnızca konuştuğunu
   - **Terminal & Kod Editörleri (Cursor, VS Code, Ghostty, iTerm):** Komut satırı ve kod dostu biçimlendirme.
   - **Sohbet (Slack, WhatsApp, Discord, Telegram):** Doğal ve akıcı mesajlaşma üslubu.
   - **E-posta & Belgeler (Mail, Notion, Docs):** Tam noktalama ve resmi imla kuralları.
-- **⏎ El Değmeden Otomatik Gönderim (Auto-Submit):** ChatGPT, Claude, Cursor, Slack veya Terminal'de konuşmanız biter bitmez metni yapıştırıp `Enter`, `⌘Enter`, `⇧Enter` veya `Tab` tuşuna sizin yerinize basabilir.
+- **⏎ El Değmeden Otomatik Gönderim (Auto-Submit):** ChatGPT, Cursor, Slack veya Terminal'de konuşmanız biter bitmez metni yapıştırıp `Enter`, `⌘Enter`, `⇧Enter` veya `Tab` tuşuna sizin yerinize basabilir.
 - **🔉 Siri Kalitesinde Akıllı Müzik Kısma (CoreAudio Ducking):** Dikte başladığında arka plandaki müziği sistem ses çubuğunuzu bozmadan `-13.5 dB` yumuşak geçişle kısar (veya duraklatır); tuşu bıraktığınızda eski seviyesine döndürür.
 - **🧹 Tertemiz Çıktı & Fısıltı Desteği:** *"ııı, şey, yani"* gibi dolgu kelimeleri ve sessizlikte oluşabilen altyazı halüsinasyonlarını otomatik temizler; **Mic Boost** ile gece kısık sesle veya fısıltıyla konuşurken bile net kayıt alır.
 - **🧩 Sesli Kısayollar & Özel Sözlük:** `"kısayol mail = ad@sirket.com"` gibi tetikleyiciler tanımlayın; teknik terimlerinizi, marka ve kişi adlarını özel sözlüğe ekleyerek her seferinde doğru yazdırın.
@@ -177,4 +177,4 @@ Canlı API ve mikrofon testleri varsayılan olarak kapalıdır; etkinleştirme d
 
 ## 📄 Lisans
 
-VoiceType için MIT lisansı belirtilmiştir; depoda henüz ayrı bir lisans dosyası yoktur. Harfiyen ve Seda-v0.2 modellerinin kendi lisans koşulları geçerlidir.
+VoiceType [MIT Lisansı](LICENSE) altında açık kaynak olarak sunulmaktadır. Harfiyen ve Seda-v0.2 modellerinin kendi lisans koşulları geçerlidir.
