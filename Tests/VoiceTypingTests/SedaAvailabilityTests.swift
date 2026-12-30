@@ -94,7 +94,7 @@ final class SedaAvailabilityTests: XCTestCase {
         XCTAssertEqual(withSeda.map(\.id), TranscriptionProviderRegistry.all.map(\.id))
         XCTAssertEqual(withoutSeda.map(\.id), withSeda.map(\.id).filter { $0 != "seda" })
         XCTAssertEqual(TranscriptionProviderRegistry.selectedID(at: -1, in: withoutSeda, preserving: "seda"), "seda")
-        XCTAssertEqual(TranscriptionProviderRegistry.selectedID(at: 0, in: withoutSeda, preserving: "seda"), "apple")
+        XCTAssertEqual(TranscriptionProviderRegistry.selectedID(at: 0, in: withoutSeda, preserving: "seda"), "tinyasr")
     }
 
     func testSettingsRefreshesTheVisibleProviderList() throws {

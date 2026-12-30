@@ -159,7 +159,7 @@ public struct AppConfig: Codable {
     public static let defaultGeminiSystemPrompt = "Sen profesyonel bir ses deşifre asistanısın. Kullanıcının konuşmasını dinle ve doğrudan yazıya dök. Asla selamlama, özet, onaylama ('Tabii ki', 'Anladım' gibi) veya fazladan yorum ekleme; sadece konuşulan metni temiz, doğru imla ve akıcı bir dille yaz."
 
     public static let defaultConfig = AppConfig(
-        provider: "apple",
+        provider: "tinyasr",
         groq_api_key: "",
         gemini_api_key: "",
         assemblyai_api_key: "",

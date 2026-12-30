@@ -12,9 +12,19 @@ let package = Package(
     ],
     dependencies: [],
     targets: [
+        .binaryTarget(
+            name: "CTinyASR",
+            path: "Frameworks/CTinyASR.xcframework"
+        ),
+        .target(
+            name: "CTinyASRBridge",
+            dependencies: ["CTinyASR"],
+            path: "Sources/CTinyASRBridge",
+            publicHeadersPath: "include"
+        ),
         .target(
             name: "VoiceTypingCore",
-            dependencies: [],
+            dependencies: ["CTinyASR", "CTinyASRBridge"],
             path: "Sources/VoiceTypingCore",
             resources: [
                 .process("Resources"),

@@ -1454,6 +1454,7 @@ public class Transcriber {
 
     private let seda = SedaTranscriber()
     private let qwenASR = QwenASRTranscriber()
+    private let tinyASR = TinyASRTranscriber()
 
     private init() {}
 
@@ -1590,6 +1591,49 @@ public class Transcriber {
         return session
     }
 
+    public func startLiveTinyASRSession(
+        config: AppConfig,
+        targetContext: TargetContext? = nil,
+        onInterim: ((String) -> Void)? = nil,
+        completion: @escaping (TranscriptionResult) -> Void
+    ) -> any LiveStreamSession {
+        let session = tinyASR.startLiveSession(
+            language: config.language,
+            customVocabulary: config.custom_vocabulary,
+            targetContext: targetContext,
+            onInterim: onInterim,
+            completion: completion
+        )
+        lock.lock()
+        activeLiveSession = session
+        lock.unlock()
+        return session
+    }
+
+    public func warmTinyASR(language: String) {
+        tinyASR.warm(language: language)
+    }
+
+    public func stopTinyASRWorker() {
+        tinyASR.stopWorker()
+    }
+
+    public var tinyASREngineState: TinyASREngineState {
+        tinyASR.engineState
+    }
+
+    public func setTinyASREngineStateObserver(_ observer: @escaping (TinyASREngineState) -> Void) {
+        tinyASR.onEngineStateChanged = observer
+    }
+
+    public func downloadTinyASRPack(
+        packID: String,
+        onProgress: ((Double, String) -> Void)? = nil,
+        completion: @escaping (Result<TinyASRModelPack, Error>) -> Void
+    ) {
+        tinyASR.downloadPack(packID: packID, onProgress: onProgress, completion: completion)
+    }
+
     public func startLiveQwenASRSession(
         config: AppConfig,
         onInterim: ((String) -> Void)? = nil,
@@ -1724,6 +1768,14 @@ public class Transcriber {
             }
         case "seda":
             seda.transcribe(audioData: audioData, language: config.language, completion: completion)
+        case "tinyasr":
+            tinyASR.transcribe(
+                audioData: audioData,
+                language: config.language,
+                customVocabulary: config.custom_vocabulary,
+                targetContext: targetContext,
+                completion: completion
+            )
         case "qwen_asr":
             qwenASR.transcribe(
                 audioData: audioData,

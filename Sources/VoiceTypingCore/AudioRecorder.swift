@@ -829,6 +829,7 @@ public class AudioRecorder: NSObject {
                     loadedNeuralDenoiserModel = .gtcrn
                 }
             }
+            TinyASRTranscriber.reclaimFreedMemory()
         }
     }
 

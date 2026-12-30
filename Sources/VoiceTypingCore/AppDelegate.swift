@@ -36,6 +36,9 @@ private struct DictationPermissionSnapshot {
             return "\(descriptor.readinessShortName) API anahtarı gerekli"
         }
 
+        if descriptor.id == "tinyasr" {
+            return TinyASRTranscriber.readinessMessage(language: config.language)
+        }
         if descriptor.id == "seda" {
             return SedaTranscriber.readinessMessage(language: config.language)
         }
@@ -51,6 +54,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var statusMenuItem: NSMenuItem?
     private var toggleRecordMenuItem: NSMenuItem?
+    private var tinyASRMenuItem: NSMenuItem!
     private var appleMenuItem: NSMenuItem!
     private var qwenASRMenuItem: NSMenuItem!
     private var groqMenuItem: NSMenuItem!
@@ -188,13 +192,15 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             TranslationService.shared.warmConnection(for: ConfigManager.shared.config)
         }
 
-        // Ayarlar güncellendiğinde menüyü yenile
-        SettingsWindowController.shared.onConfigUpdated = { [weak self] in
+        // Ayarlar güncellendiğinde menüyü yenile (SettingsWindowController açılana kadar belleğe yüklenmez)
+        SettingsWindowController.sharedConfigUpdatedHandler = { [weak self] in
             KeyListener.shared.updateTriggerKeyConfiguration()
             self?.refreshPermissionSnapshot()
             if TranscriptionProviderRegistry.supports(.requiresSpeechPermission, providerID: ConfigManager.shared.config.provider),
                self?.permissionSnapshot?.speechStatus == .authorized {
                 Transcriber.shared.warmAppleSpeech(language: ConfigManager.shared.config.language)
+            } else if TranscriptionProviderRegistry.normalize(ConfigManager.shared.config.provider) == "tinyasr" {
+                Transcriber.shared.warmTinyASR(language: ConfigManager.shared.config.language)
             } else if TranscriptionProviderRegistry.normalize(ConfigManager.shared.config.provider) == "qwen_asr" {
                 Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
             }
@@ -210,8 +216,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refreshHistoryMenu()
         }
 
-        // Qwen3 ANE modeli yüklenirken/hazır olunca durum satırı güncellensin (ilk açılış ANE derlemesi ~1 dk sürebilir).
+        // Qwen3 ANE ve TinyASR durum değişimlerinde menüyü güncelle
         Transcriber.shared.setQwenASREngineStateObserver { [weak self] _ in
+            self?.refreshMenuStates()
+        }
+        Transcriber.shared.setTinyASREngineStateObserver { [weak self] _ in
             self?.refreshMenuStates()
         }
 
@@ -243,7 +252,9 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                 if !needsSpeechPermission {
                     print("[AppDelegate] Apple Speech izni atlandı (aktif sağlayıcı: \(provider)).")
                 }
-                if micGranted && provider == "qwen_asr" {
+                if micGranted && provider == "tinyasr" {
+                    Transcriber.shared.warmTinyASR(language: ConfigManager.shared.config.language)
+                } else if micGranted && provider == "qwen_asr" {
                     Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
                 }
                 DispatchQueue.main.async {
@@ -370,6 +381,10 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 5. Sağlayıcı Submenu
         let providerMenu = NSMenu()
+        tinyASRMenuItem = NSMenuItem(title: "TinyASR (Çevrimdışı · 75 Dil · Önerilen)", action: #selector(selectTinyASRProvider), keyEquivalent: "")
+        tinyASRMenuItem.target = self
+        providerMenu.addItem(tinyASRMenuItem)
+
         let appleMenuTitle = AppleSpeechAnalyzerSupport.isAvailableOnCurrentOS
             ? "Apple ANE · SpeechAnalyzer (çevrimdışı, 0 TL)"
             : "Apple (cihaz içi, ücretsiz)"
@@ -525,6 +540,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         // Menü işaretleri gerçekte kullanılacak sağlayıcıyı yansıtmalı; tanınmayan
         // bir kimlik varsayılana düştüğü için menü de onu işaretler.
         let activeProvider = TranscriptionProviderRegistry.normalize(cfg.provider)
+        tinyASRMenuItem.state = (activeProvider == "tinyasr") ? .on : .off
         appleMenuItem.state = (activeProvider == "apple") ? .on : .off
         qwenASRMenuItem.state = (activeProvider == "qwen_asr") ? .on : .off
         geminiMenuItem.state = (activeProvider == "gemini") ? .on : .off
@@ -533,7 +549,9 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         let sedaInstalled = SedaTranscriber.isInstalled()
         Self.updateSedaMenuItem(sedaMenuItem, installed: sedaInstalled, activeProvider: activeProvider)
         let qwenInstalled = QwenASRTranscriber.isInstalled(model: cfg.qwen_model)
+        let tinyASRInstalled = TinyASRTranscriber.isInstalled(language: cfg.language)
         let providerNames = [
+            "tinyasr": "TinyASR",
             "apple": "Apple",
             "qwen_asr": "Qwen3 ANE",
             "gemini": "Gemini",
@@ -541,7 +559,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             "assemblyai": "AssemblyAI",
             "seda": "Seda-v0.2"
         ]
-        let unavailable = ((activeProvider == "seda" && !sedaInstalled) || (activeProvider == "qwen_asr" && !qwenInstalled))
+        let unavailable = (
+            (activeProvider == "tinyasr" && !tinyASRInstalled) ||
+            (activeProvider == "seda" && !sedaInstalled) ||
+            (activeProvider == "qwen_asr" && !qwenInstalled)
+        )
             ? " (kurulu değil)"
             : ""
         providerParentMenuItem?.title = "Ses Tanıma: \(providerNames[activeProvider] ?? activeProvider)\(unavailable)"
@@ -882,6 +904,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     /// Sağlayıcı kimliği zaten normalize edilmiş olarak beklenir.
     private static func effectiveModelName(for provider: String, config: AppConfig) -> String {
         switch provider {
+        case "tinyasr":
+            return TinyASRTranscriber.displayName(for: config.language)
         case "apple":
             return AppleSpeechAnalyzerSupport.isAvailableOnCurrentOS
                 ? "SpeechAnalyzer (ANE)"
@@ -1231,6 +1255,23 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                         onFirstAudioBuffer: firstAudio,
                         processingMode: audioProcessingMode
                     )
+                } else if provider == "tinyasr" {
+                    Transcriber.shared.warmTinyASR(language: config.language)
+                    print("[AppDelegate] Sağlayıcı: TinyASR (\(TinyASRTranscriber.displayName(for: config.language)) · Canlı Akış) başlatılıyor...")
+                    let session = Transcriber.shared.startLiveTinyASRSession(
+                        config: config,
+                        targetContext: activeTargetContext,
+                        onInterim: onInterim,
+                        completion: onCompletion
+                    )
+                    currentLiveSession = session
+                    trace.mark(.speechSessionStarted)
+                    trace.mark(.recorderStartEntered)
+                    started = AudioRecorder.shared.start(
+                        onAudioChunk: Self.liveAudioForwarder(for: session, onAudio: providerAudio),
+                        onFirstAudioBuffer: firstAudio,
+                        processingMode: audioProcessingMode
+                    )
                 } else if provider == "qwen_asr" {
                     Transcriber.shared.warmQwenASR(config: config)
                     print("[AppDelegate] Sağlayıcı: Qwen3-ASR 1.7B (ANE · Canlı Akış) başlatılıyor...")
@@ -1416,13 +1457,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                 stopTrace.mark(.recorderStopped)
                 self.isFinishingRecord = false
 
-                // Mikrofon sustuktan sonra ana ses çıkışını geri aç ve bitiş sesini çal
-                SystemAudioManager.shared.restoreAfterDictation()
-                SoundManager.shared.playStop()
-
                 guard actualDuration >= config.min_record_duration,
                       let audioData = data,
                       Self.shouldSubmitRecording(audioData) else {
+                    SystemAudioManager.shared.restoreAfterDictation()
+                    SoundManager.shared.playStop()
                     // Tamamlanmış fakat gerçek konuşma içermeyen kayıt sağlayıcıya gönderilmez.
                     self.liveTranslation?.cancel()
                     self.liveTranslation = nil
@@ -1442,16 +1481,25 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                 }
 
                 self.lastRecordedAudioData = audioData
-                // Ağ bitişini disk yazmasının önüne al; kurtarma kaydı arka plan
-                // seri kuyruğunda paralel yazılır (sıfır ana-thread disk beklemesi).
-                self.activeRecoveryID = DictationRecoveryAudioStore.shared.saveRecordingAsync(wavData: audioData)
 
+                // Canlı akış oturumunda final geçişini (beam=4 / sunucu bitişi) ses efekti,
+                // sistem sesi geri yükleme ve kurtarma disk kaydından ÖNCE başlat:
+                // böylece deşifre P-çekirdeklerde paralel koşarken ses/disk işleri örtüşür.
                 if let liveSession = self.currentLiveSession {
                     self.isTranscribing = true
                     stopTrace.mark(.providerRequestSent)
                     liveSession.finishAudio()
+                    SystemAudioManager.shared.restoreAfterDictation()
+                    SoundManager.shared.playStop()
+                    self.activeRecoveryID = DictationRecoveryAudioStore.shared.saveRecordingAsync(wavData: audioData)
                     return
                 }
+
+                SystemAudioManager.shared.restoreAfterDictation()
+                SoundManager.shared.playStop()
+                // Ağ bitişini disk yazmasının önüne al; kurtarma kaydı arka plan
+                // seri kuyruğunda paralel yazılır (sıfır ana-thread disk beklemesi).
+                self.activeRecoveryID = DictationRecoveryAudioStore.shared.saveRecordingAsync(wavData: audioData)
 
                 guard let attempt = self.deliveryGate.currentAttempt(generation) else { return }
                 self.isTranscribing = true
@@ -1475,11 +1523,20 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleAdaptivePostRoll(workItem: DispatchWorkItem) {
         postRollGeneration &+= 1
         let token = postRollGeneration
-        // Canlı akış oturumunda ses zaten anlık işlendiğinden dengeli kuyruk penceresi
-        // (140 ms temel, en fazla 320 ms) son heceyi korurken kapanış gecikmesini kısa tutar.
-        var policy = (currentLiveSession != nil)
-            ? ReleaseTailPolicy(baseTail: 0.14, maxTail: 0.32, quietSettle: 0.08)
-            : ReleaseTailPolicy()
+        let initialSpeaking = AudioRecorder.shared.isActivelySpeakingForPostRoll()
+        // Canlı akış oturumunda kullanıcı konuşmayı zaten bitirip tuşu bıraktıysa
+        // (initialSpeaking == false) DPDFNet'in 50 ms öngörü kuyruğu da stop() içinde
+        // boşaltıldığından 50 ms kuyruk yeterlidir (~90 ms daha hızlı teslim).
+        // Kullanıcı kelime ortasında bıraktıysa (initialSpeaking == true) 110–320 ms
+        // aralığında konuşma dinene kadar son heceyi korur.
+        var policy: ReleaseTailPolicy
+        if currentLiveSession != nil {
+            policy = initialSpeaking
+                ? ReleaseTailPolicy(baseTail: 0.11, maxTail: 0.32, quietSettle: 0.07, pollInterval: 0.02)
+                : ReleaseTailPolicy(baseTail: 0.05, maxTail: 0.30, quietSettle: 0.07, pollInterval: 0.02)
+        } else {
+            policy = ReleaseTailPolicy()
+        }
         let startedAt = ProcessInfo.processInfo.systemUptime
 
         func scheduleStep(after delay: TimeInterval) {
@@ -1504,7 +1561,6 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: step)
         }
 
-        let initialSpeaking = AudioRecorder.shared.isActivelySpeakingForPostRoll()
         switch policy.decision(elapsed: 0, isSpeaking: initialSpeaking) {
         case .wait(let delay):
             scheduleStep(after: delay)
@@ -1868,47 +1924,61 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindowController.shared.showWindow(nil)
     }
 
+    @objc private func selectTinyASRProvider() {
+        Transcriber.shared.stopQwenASRWorker()
+        ConfigManager.shared.update { $0.provider = "tinyasr" }
+        Transcriber.shared.warmTinyASR(language: ConfigManager.shared.config.language)
+        refreshPermissionSnapshot()
+        refreshMenuStates()
+        SettingsWindowController.reloadValuesIfLoaded()
+    }
+
     @objc private func selectAppleProvider() {
         Transcriber.shared.stopQwenASRWorker()
+        Transcriber.shared.stopTinyASRWorker()
         ConfigManager.shared.update { $0.provider = "apple" }
         refreshPermissionSnapshot()
         if permissionSnapshot?.speechStatus == .authorized {
             Transcriber.shared.warmAppleSpeech(language: ConfigManager.shared.config.language)
         }
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func selectQwenASRProvider() {
+        Transcriber.shared.stopTinyASRWorker()
         ConfigManager.shared.update { $0.provider = "qwen_asr" }
         Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
         refreshPermissionSnapshot()
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func selectGroqProvider() {
         Transcriber.shared.stopQwenASRWorker()
+        Transcriber.shared.stopTinyASRWorker()
         ConfigManager.shared.update { $0.provider = "groq" }
         refreshPermissionSnapshot()
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func selectGeminiProvider() {
         Transcriber.shared.stopQwenASRWorker()
+        Transcriber.shared.stopTinyASRWorker()
         ConfigManager.shared.update { $0.provider = "gemini" }
         refreshPermissionSnapshot()
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func selectAssemblyAIProvider() {
         Transcriber.shared.stopQwenASRWorker()
+        Transcriber.shared.stopTinyASRWorker()
         ConfigManager.shared.update { $0.provider = "assemblyai" }
         refreshPermissionSnapshot()
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func selectSedaProvider() {
@@ -1917,10 +1987,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         Transcriber.shared.stopQwenASRWorker()
+        Transcriber.shared.stopTinyASRWorker()
         ConfigManager.shared.update { $0.provider = "seda"; $0.language = "tr" }
         refreshPermissionSnapshot()
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func selectHoldMode() {
@@ -1972,7 +2043,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         let current = ConfigManager.shared.config.haptic_feedback
         ConfigManager.shared.update { $0.haptic_feedback = !current }
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
         if !current {
             HapticManager.shared.playSuccess()
         }
@@ -1982,7 +2053,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         let current = ConfigManager.shared.config.remove_filler_words
         ConfigManager.shared.update { $0.remove_filler_words = !current }
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func toggleSaveHistory() {
@@ -1990,21 +2061,21 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         ConfigManager.shared.update { $0.save_history = !current }
         refreshHistoryMenu()
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func toggleDirectTyping() {
         let current = ConfigManager.shared.config.type_text_directly
         ConfigManager.shared.update { $0.type_text_directly = !current }
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func toggleOnlyInTextFields() {
         let current = ConfigManager.shared.config.only_in_text_fields
         ConfigManager.shared.update { $0.only_in_text_fields = !current }
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     private func refreshHistoryMenu() {
@@ -2072,7 +2143,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         KeyListener.shared.resetState()
         KeyListener.shared.updateTriggerKeyConfiguration()
         refreshMenuStates()
-        SettingsWindowController.shared.loadValues()
+        SettingsWindowController.reloadValuesIfLoaded()
     }
 
     @objc private func openSettingsShortcutTab() {
@@ -2116,6 +2187,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         KeyListener.shared.stop()
         GlobeKeySuppressor.shared.restoreOriginal()
         Transcriber.shared.stopQwenASRWorker()
+        Transcriber.shared.stopTinyASRWorker()
         cleanupActiveDictationForTermination()
         NSApplication.shared.terminate(nil)
     }
@@ -2123,6 +2195,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         GlobeKeySuppressor.shared.restoreOriginal()
         Transcriber.shared.stopQwenASRWorker()
+        Transcriber.shared.stopTinyASRWorker()
         cleanupActiveDictationForTermination()
     }
 
@@ -2141,7 +2214,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         // ayar penceresini kapatmak uygulamayı sonlandırmaz; bu callback yalnızca
         // gerçek terminate isteği geldiğinde çalışır.
         isExplicitQuit = true
-        SettingsWindowController.shared.window?.close()
+        SettingsWindowController.closeIfLoaded()
         AccessibilityPromptController.shared.window?.close()
         return .terminateNow
     }

@@ -105,9 +105,16 @@ public struct TranscriptionProviderDescriptor: Sendable, Hashable {
 /// içindeki dağınık `provider == "..."` karşılaştırmalarının tek kaynağıdır.
 public enum TranscriptionProviderRegistry {
     /// Varsayılan sağlayıcı kimliği.
-    public static let defaultProviderID = "apple"
+    public static let defaultProviderID = "tinyasr"
 
     public static let all: [TranscriptionProviderDescriptor] = [
+        TranscriptionProviderDescriptor(
+            id: "tinyasr",
+            displayName: "TinyASR (Çevrimdışı · 75 Dil)",
+            readinessShortName: "TinyASR",
+            capabilities: [.streaming, .batch, .languageDetection, .hotwords, .onDevice, .timestamps],
+            processingMode: .realtimeBoost
+        ),
         TranscriptionProviderDescriptor(
             id: "apple",
             displayName: "Apple Speech",
@@ -179,6 +186,9 @@ public enum TranscriptionProviderRegistry {
     public static func normalize(_ providerID: String) -> String {
         let trimmed = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmed.isEmpty || trimmed == "openai" { return defaultProviderID }
+        if trimmed == "tiny_asr" || trimmed == "tiny-asr" || trimmed == "telegram" || trimmed == "telegram_tinyasr" {
+            return "tinyasr"
+        }
         if trimmed == "whisper_ane" || trimmed == "qwen" || trimmed == "qwen3" || trimmed == "qwen3_asr" {
             return "qwen_asr"
         }

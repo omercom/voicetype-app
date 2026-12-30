@@ -6,7 +6,37 @@ private class FlippedContentView: NSView {
 }
 
 public class SettingsWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSTextFieldDelegate, NSTextViewDelegate {
-    public static let shared = SettingsWindowController()
+    private static var _shared: SettingsWindowController?
+
+    /// Ayarlar penceresi yalnızca ilk kez açıldığında oluşturulur (Lazy Mount);
+    /// arka plan açılışında ~10-15 MB AppKit/CGImage belleği tasarruf edilir.
+    public static var shared: SettingsWindowController {
+        if let existing = _shared {
+            return existing
+        }
+        let created = SettingsWindowController()
+        created.onConfigUpdated = sharedConfigUpdatedHandler
+        _shared = created
+        return created
+    }
+
+    public static var isLoaded: Bool {
+        _shared != nil
+    }
+
+    public static var sharedConfigUpdatedHandler: (() -> Void)? {
+        didSet {
+            _shared?.onConfigUpdated = sharedConfigUpdatedHandler
+        }
+    }
+
+    public static func reloadValuesIfLoaded() {
+        _shared?.loadValues()
+    }
+
+    public static func closeIfLoaded() {
+        _shared?.window?.close()
+    }
 
     // Header & Tab Navigation
     private var segmentedControl: NSSegmentedControl!
@@ -79,6 +109,13 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var selectableProviders = TranscriptionProviderRegistry.all
     var sedaInstallationCheck: () -> Bool = { SedaTranscriber.isInstalled() }
     private var providerNoteLabel: NSTextField!
+    private var tinyASRStatusLabel: NSTextField!
+    private var tinyASRPackPopUp: NSPopUpButton!
+    private var tinyASRDownloadButton: NSButton!
+    private var tinyASRUseLangButton: NSButton!
+    private var tinyASRProgressBar: NSProgressIndicator!
+    private var tinyASRProgressLabel: NSTextField!
+    private var tinyASRIsDownloading = false
     private var appleStatusLabel: NSTextField!
     private var appleLocalePopUp: NSPopUpButton!
     private var appleDownloadModelButton: NSButton!
@@ -962,28 +999,29 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let container = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 1295))
-        scrollView.documentView = container
+        let rootContainer = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 1440))
+        scrollView.documentView = rootContainer
 
         // 1. Dikte Sağlayıcı (Active Provider · Sağ ⌘)
         let provLabel = createSectionLabel(text: "Dikte Motoru (Sağ ⌘)", y: 16)
-        container.addSubview(provLabel)
+        rootContainer.addSubview(provLabel)
 
         selectableProviders = TranscriptionProviderRegistry.selectable(sedaInstalled: sedaInstallationCheck())
         providerSegmentedControl = NSSegmentedControl(
-            labels: selectableProviders.map(\.readinessShortName),
+            labels: selectableProviders.map(Self.providerSegmentTitle(for:)),
             trackingMode: .selectOne,
             target: self,
             action: #selector(providerSegmentedChanged(_:))
         )
         providerSegmentedControl.frame = NSRect(x: 175, y: 14, width: 440, height: 26)
         providerSegmentedControl.segmentStyle = .rounded
-        providerSegmentedControl.segmentDistribution = .fillEqually
+        providerSegmentedControl.segmentDistribution = .fillProportionally
         providerSegmentedControl.selectedSegment = 0
-        container.addSubview(providerSegmentedControl)
+        rootContainer.addSubview(providerSegmentedControl)
 
-        // Gizli yedek popup
+        // Gizli yedek popup (TranscriptionProviderRegistry.all sırasıyla birebir)
         providerPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 14, width: 440, height: 26), pullsDown: false)
+        providerPopUp.addItem(withTitle: "TinyASR (Çevrimdışı · 75 Dil)")
         providerPopUp.addItem(withTitle: "Apple Speech (Canlı Akış / 0 Kota)")
         providerPopUp.addItem(withTitle: "Qwen3-ASR (ANE · Çevrimdışı)")
         providerPopUp.addItem(withTitle: "Google Gemini Live (Canlı Akış)")
@@ -991,12 +1029,70 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         providerPopUp.addItem(withTitle: "AssemblyAI (STT 3.7 Realtime / Dictation)")
         providerPopUp.addItem(withTitle: "Harfiyen · Seda-v0.2 (Yerel Türkçe)")
         providerPopUp.isHidden = true
-        container.addSubview(providerPopUp)
+        rootContainer.addSubview(providerPopUp)
 
-        providerNoteLabel = createNoteLabel(text: "🍎 Apple Speech: Uygun sistemlerde yerel konuşma tanıma ile çalışır. API anahtarı gerekmez; Apple Speech izni gerekir.", y: 46)
-        container.addSubview(providerNoteLabel)
+        providerNoteLabel = createNoteLabel(text: "⚡ TinyASR: TelegramMessenger/TinyASR · %100 çevrimdışı, ~30 MiB/paket, canlı akış + 2. geçiş doğrulaması.", y: 46)
+        rootContainer.addSubview(providerNoteLabel)
 
-        container.addSubview(createSeparator(y: 78))
+        rootContainer.addSubview(createSeparator(y: 78))
+
+        // 1b. ⚡ TinyASR (TelegramMessenger/TinyASR · 1. Seçenek · Çevrimdışı)
+        let tinyASRSection = createSectionLabel(text: "TinyASR (Önerilen)", y: 92)
+        rootContainer.addSubview(tinyASRSection)
+
+        tinyASRStatusLabel = NSTextField(labelWithString: "🟡 Durum kontrol ediliyor...")
+        tinyASRStatusLabel.frame = NSRect(x: 175, y: 90, width: 440, height: 20)
+        tinyASRStatusLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        tinyASRStatusLabel.textColor = .secondaryLabelColor
+        rootContainer.addSubview(tinyASRStatusLabel)
+
+        tinyASRPackPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 115, width: 232, height: 26), pullsDown: false)
+        tinyASRPackPopUp.target = self
+        tinyASRPackPopUp.action = #selector(tinyASRPackPopUpChanged(_:))
+        rootContainer.addSubview(tinyASRPackPopUp)
+
+        tinyASRDownloadButton = NSButton(frame: NSRect(x: 413, y: 115, width: 124, height: 26))
+        tinyASRDownloadButton.title = "İndir / Kur"
+        tinyASRDownloadButton.bezelStyle = .rounded
+        tinyASRDownloadButton.font = NSFont.systemFont(ofSize: 11)
+        tinyASRDownloadButton.target = self
+        tinyASRDownloadButton.action = #selector(downloadTinyASRPackClicked)
+        rootContainer.addSubview(tinyASRDownloadButton)
+
+        tinyASRUseLangButton = NSButton(frame: NSRect(x: 542, y: 115, width: 73, height: 26))
+        tinyASRUseLangButton.title = "Dili Seç"
+        tinyASRUseLangButton.bezelStyle = .rounded
+        tinyASRUseLangButton.font = NSFont.systemFont(ofSize: 11)
+        tinyASRUseLangButton.target = self
+        tinyASRUseLangButton.action = #selector(useSelectedTinyASRPackLanguageClicked)
+        rootContainer.addSubview(tinyASRUseLangButton)
+
+        tinyASRProgressBar = NSProgressIndicator(frame: NSRect(x: 175, y: 147, width: 350, height: 14))
+        tinyASRProgressBar.style = .bar
+        tinyASRProgressBar.isIndeterminate = false
+        tinyASRProgressBar.minValue = 0
+        tinyASRProgressBar.maxValue = 100
+        tinyASRProgressBar.doubleValue = 0
+        tinyASRProgressBar.isHidden = true
+        rootContainer.addSubview(tinyASRProgressBar)
+
+        tinyASRProgressLabel = NSTextField(labelWithString: "")
+        tinyASRProgressLabel.frame = NSRect(x: 531, y: 145, width: 84, height: 16)
+        tinyASRProgressLabel.alignment = .right
+        tinyASRProgressLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        tinyASRProgressLabel.textColor = .systemBlue
+        tinyASRProgressLabel.isHidden = true
+        rootContainer.addSubview(tinyASRProgressLabel)
+
+        let tinyASRNote = createNoteLabel(text: "TelegramMessenger/TinyASR (INT4 Zipformer · 75 dil): Türkçe'de Apple Dikte'den belirgin daha düşük hata oranı (~%7.5 WER vs ~%12.7), yerleşik noktalama, Silero VAD ve Özel Sözlük önyargısı.", y: 166)
+        tinyASRNote.frame = NSRect(x: 175, y: 166, width: 440, height: 42)
+        rootContainer.addSubview(tinyASRNote)
+
+        rootContainer.addSubview(createSeparator(y: 220))
+
+        // Kalan bölümler (Apple, Çeviri, Gemini, Groq, AssemblyAI, Qwen3-ASR)
+        let container = FlippedContentView(frame: NSRect(x: 0, y: 142, width: 635, height: 1295))
+        rootContainer.addSubview(container)
 
         // 2. 🍎 Apple (Çevrimdışı Dikte)
         let appleSection = createSectionLabel(text: "Apple (Çevrimdışı)", y: 92)
@@ -1365,8 +1461,23 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         return scrollView
     }
 
+    private static func providerSegmentTitle(for provider: TranscriptionProviderDescriptor) -> String {
+        switch provider.id {
+        case "tinyasr": return "TinyASR"
+        case "apple": return "Apple"
+        case "qwen_asr": return "Qwen3"
+        default: return provider.readinessShortName
+        }
+    }
+
     private func updateProviderNote(for provider: String) {
         switch provider {
+        case "tinyasr":
+            let lang = ConfigManager.shared.config.language
+            let pack = TinyASRTranscriber.preferredPack(for: lang)
+            providerNoteLabel.stringValue = TinyASRTranscriber.isInstalled(language: lang)
+                ? "⚡ TinyASR (Önerilen · \(pack.id)): %100 çevrimdışı, ~30 MiB/paket, canlı önizleme + 2. geçiş (beam=4) ve Özel Sözlük desteği."
+                : "⚠️ TinyASR '\(pack.id)' paketi kurulu değil. Aşağıdan tek tıkla 'İndir / Kur' butonuna basın."
         case "apple":
             providerNoteLabel.stringValue = AppleSpeechAnalyzerSupport.isAvailableOnCurrentOS
                 ? "🍎 Apple (Çevrimdışı): İnternet gerektirmez, ücretsizdir ve süre sınırı olmadan Mac'inizde çalışır."
@@ -1396,6 +1507,8 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     private func updateProviderStatusLabels() {
+        refreshTinyASRStatusUI(selectPackForCurrentLanguage: false)
+
         let speech = PermissionManager.shared.getSpeechRecognitionStatus()
         if AppleSpeechAnalyzerSupport.isAvailableOnCurrentOS {
             refreshAppleANEDiagnostics(selectCurrentConfigLocale: true)
@@ -1561,6 +1674,140 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         autoSave()
     }
 
+    private var selectedTinyASRPackID: String {
+        if let id = tinyASRPackPopUp?.selectedItem?.representedObject as? String, !id.isEmpty {
+            return id
+        }
+        return TinyASRTranscriber.defaultPackID
+    }
+
+    private func populateTinyASRPackPopUp(selecting packID: String? = nil) {
+        guard let popUp = tinyASRPackPopUp else { return }
+        let targetID = packID ?? (popUp.selectedItem?.representedObject as? String)
+            ?? TinyASRTranscriber.preferredPack(for: ConfigManager.shared.config.language).id
+        popUp.removeAllItems()
+        for pack in TinyASRTranscriber.allPacks {
+            let installed = TinyASRTranscriber.isPackInstalled(pack.id)
+            let prefix = installed ? "✓ " : "⬇️ "
+            popUp.addItem(withTitle: "\(prefix)\(pack.displayName)")
+            popUp.lastItem?.representedObject = pack.id
+        }
+        if let idx = popUp.itemArray.firstIndex(where: { ($0.representedObject as? String) == targetID }) {
+            popUp.selectItem(at: idx)
+        } else {
+            popUp.selectItem(at: 0)
+        }
+    }
+
+    private func refreshTinyASRStatusUI(selectPackForCurrentLanguage: Bool) {
+        guard tinyASRStatusLabel != nil else { return }
+        let cfgLang = ConfigManager.shared.config.language
+        let targetPackID = selectPackForCurrentLanguage
+            ? TinyASRTranscriber.preferredPack(for: cfgLang).id
+            : nil
+        populateTinyASRPackPopUp(selecting: targetPackID)
+
+        let selectedID = selectedTinyASRPackID
+        let selectedInstalled = TinyASRTranscriber.isPackInstalled(selectedID)
+        let installedPacks = TinyASRTranscriber.installedPacks()
+        let vadOK = TinyASRTranscriber.isVADInstalled()
+
+        if !tinyASRIsDownloading {
+            tinyASRDownloadButton?.isEnabled = !selectedInstalled
+            tinyASRDownloadButton?.title = selectedInstalled ? "Kurulu ✓" : "İndir / Kur"
+            tinyASRProgressBar?.isHidden = true
+            tinyASRProgressLabel?.isHidden = true
+        }
+
+        if tinyASRIsDownloading {
+            return
+        }
+
+        if vadOK && !installedPacks.isEmpty {
+            let packList = installedPacks.map(\.id).joined(separator: ", ")
+            let lidTag = TinyASRTranscriber.isLIDInstalled() ? " · Oto-Dil ✓" : ""
+            switch Transcriber.shared.tinyASREngineState {
+            case .ready(let loadedID):
+                tinyASRStatusLabel.stringValue = "🟢 Hazır (\(loadedID) yüklü · Kurulu: \(packList)\(lidTag))"
+                tinyASRStatusLabel.textColor = .systemGreen
+            case .loading:
+                tinyASRStatusLabel.stringValue = "🟡 Yükleniyor (TinyASR · \(packList))..."
+                tinyASRStatusLabel.textColor = .systemOrange
+            case .downloading(let progress, let label):
+                tinyASRStatusLabel.stringValue = "⬇️ \(label)"
+                tinyASRStatusLabel.textColor = .systemBlue
+                tinyASRProgressBar?.isHidden = false
+                tinyASRProgressBar?.doubleValue = progress * 100
+                tinyASRProgressLabel?.isHidden = false
+                tinyASRProgressLabel?.stringValue = "%\(Int((progress * 100).rounded()))"
+            case .failed(let message):
+                tinyASRStatusLabel.stringValue = "🔴 Hata: \(message)"
+                tinyASRStatusLabel.textColor = .systemRed
+            case .idle:
+                tinyASRStatusLabel.stringValue = "🟢 Kurulu (\(packList)\(lidTag))"
+                tinyASRStatusLabel.textColor = .systemGreen
+            }
+        } else {
+            tinyASRStatusLabel.stringValue = "🟡 Kurulu değil · '\(selectedID)' paketini indirmek için İndir / Kur'a basın"
+            tinyASRStatusLabel.textColor = .systemOrange
+        }
+    }
+
+    @objc private func tinyASRPackPopUpChanged(_ sender: NSPopUpButton) {
+        refreshTinyASRStatusUI(selectPackForCurrentLanguage: false)
+    }
+
+    @objc private func downloadTinyASRPackClicked() {
+        let packID = selectedTinyASRPackID
+        guard !tinyASRIsDownloading else { return }
+        tinyASRIsDownloading = true
+        tinyASRDownloadButton.isEnabled = false
+        tinyASRDownloadButton.title = "İndiriliyor..."
+        tinyASRProgressBar.isHidden = false
+        tinyASRProgressBar.doubleValue = 0
+        tinyASRProgressLabel.isHidden = false
+        tinyASRProgressLabel.stringValue = "%0"
+        tinyASRStatusLabel.stringValue = "⬇️ HuggingFace'ten indiriliyor (\(packID))..."
+        tinyASRStatusLabel.textColor = .systemBlue
+
+        Transcriber.shared.downloadTinyASRPack(
+            packID: packID,
+            onProgress: { [weak self] progress, label in
+                guard let self else { return }
+                self.tinyASRProgressBar.doubleValue = progress * 100
+                self.tinyASRProgressLabel.stringValue = "%\(Int((progress * 100).rounded()))"
+                self.tinyASRStatusLabel.stringValue = "⬇️ \(label)"
+            },
+            completion: { [weak self] result in
+                guard let self else { return }
+                self.tinyASRIsDownloading = false
+                self.tinyASRProgressBar.isHidden = true
+                self.tinyASRProgressLabel.isHidden = true
+                switch result {
+                case .success:
+                    self.refreshTinyASRStatusUI(selectPackForCurrentLanguage: false)
+                    self.updateProviderNote(for: self.selectedProviderID)
+                    self.onConfigUpdated?()
+                case .failure(let error):
+                    self.tinyASRStatusLabel.stringValue = "🔴 İndirme hatası: \(error.localizedDescription)"
+                    self.tinyASRStatusLabel.textColor = .systemRed
+                    self.tinyASRDownloadButton.isEnabled = true
+                    self.tinyASRDownloadButton.title = "Tekrar Dene"
+                }
+            }
+        )
+    }
+
+    @objc private func useSelectedTinyASRPackLanguageClicked() {
+        guard let pack = TinyASRTranscriber.pack(forID: selectedTinyASRPackID),
+              let primaryLang = pack.languages.first else { return }
+        languageField.stringValue = primaryLang
+        syncSpokenLanguagePopUp(with: primaryLang)
+        autoSave()
+        refreshTinyASRStatusUI(selectPackForCurrentLanguage: false)
+        updateProviderNote(for: selectedProviderID)
+    }
+
     private var selectedQwenModelID: String {
         if let id = qwenModelPopUp?.selectedItem?.representedObject as? String, !id.isEmpty {
             return id
@@ -1569,6 +1816,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     @objc private func qwenModelChanged(_ sender: NSPopUpButton) {
+        // TinyASR dil paketi görünümünü aktif dile hizala
+        refreshTinyASRStatusUI(selectPackForCurrentLanguage: true)
+
         updateProviderStatusLabels()
         updateProviderNote(for: selectedProviderID)
         autoSave()
@@ -1588,7 +1838,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         selectableProviders = providers
         providerSegmentedControl.segmentCount = providers.count
         for (index, provider) in providers.enumerated() {
-            providerSegmentedControl.setLabel(provider.readinessShortName, forSegment: index)
+            providerSegmentedControl.setLabel(Self.providerSegmentTitle(for: provider), forSegment: index)
         }
     }
 
@@ -1616,6 +1866,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         }
         if provider == "seda" { languageField.stringValue = "tr" }
         updateProviderNote(for: provider)
+        // TinyASR dil paketi görünümünü aktif dile hizala
+        refreshTinyASRStatusUI(selectPackForCurrentLanguage: true)
+
         updateProviderStatusLabels()
         updateSystemPromptVisibility()
         autoSave()
@@ -2564,6 +2817,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             qwenModelPopUp?.selectItem(at: 0)
         }
 
+        // TinyASR dil paketi görünümünü aktif dile hizala
+        refreshTinyASRStatusUI(selectPackForCurrentLanguage: true)
+
         updateProviderStatusLabels()
 
         // Language
@@ -3323,6 +3579,9 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     public func controlTextDidChange(_ obj: Notification) {
+        // TinyASR dil paketi görünümünü aktif dile hizala
+        refreshTinyASRStatusUI(selectPackForCurrentLanguage: true)
+
         updateProviderStatusLabels()
         scheduleAutoSave()
     }
@@ -3499,10 +3758,15 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         AppDelegate.updateDockVisibility(showDock)
         SoundManager.shared.isEnabled = playSounds
         KeyListener.shared.resetState()
-        if selectedProvider == "qwen_asr" {
+        if selectedProvider == "tinyasr" {
+            Transcriber.shared.warmTinyASR(language: ConfigManager.shared.config.language)
+            Transcriber.shared.stopQwenASRWorker()
+        } else if selectedProvider == "qwen_asr" {
             Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
+            Transcriber.shared.stopTinyASRWorker()
         } else {
             Transcriber.shared.stopQwenASRWorker()
+            Transcriber.shared.stopTinyASRWorker()
         }
 
         if success {
