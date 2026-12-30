@@ -8,6 +8,8 @@ echo "🔨 Building VoiceTyping native macOS binary with Swift Package Manager..
 SWIFT_ARGS=(-c release)
 if [ "${VOICETYPE_UNIVERSAL_BUILD:-0}" = "1" ]; then
     SWIFT_ARGS+=(--arch arm64 --arch x86_64)
+elif [ -n "${VOICETYPE_ARCH:-}" ]; then
+    SWIFT_ARGS+=(--arch "$VOICETYPE_ARCH")
 fi
 swift build "${SWIFT_ARGS[@]}"
 BIN_DIR="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)"

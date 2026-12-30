@@ -9,12 +9,19 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
-VOICETYPE_UNIVERSAL_BUILD=1 ./scripts/build.sh
+UNIVERSAL_BUILD="${VOICETYPE_UNIVERSAL_BUILD:-0}"
+if [ "$UNIVERSAL_BUILD" = "1" ]; then
+    VOICETYPE_UNIVERSAL_BUILD=1 ./scripts/build.sh
+else
+    VOICETYPE_UNIVERSAL_BUILD=0 VOICETYPE_ARCH=arm64 ./scripts/build.sh
+fi
 APP="$ROOT/VoiceTyping.app"
 BINARY="$APP/Contents/MacOS/VoiceTyping"
 codesign --verify --deep --strict "$APP"
 lipo "$BINARY" -verify_arch arm64
-lipo "$BINARY" -verify_arch x86_64
+if [ "$UNIVERSAL_BUILD" = "1" ]; then
+    lipo "$BINARY" -verify_arch x86_64
+fi
 plutil -lint "$APP/Contents/Info.plist"
 
 OUTPUT_DIR="$ROOT/dist"
