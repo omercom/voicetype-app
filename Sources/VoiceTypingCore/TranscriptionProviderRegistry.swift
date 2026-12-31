@@ -122,13 +122,6 @@ public enum TranscriptionProviderRegistry {
             processingMode: .realtimeBoost
         ),
         TranscriptionProviderDescriptor(
-            id: "qwen_asr",
-            displayName: "Qwen3-ASR 1.7B (ANE · Çevrimdışı)",
-            readinessShortName: "Qwen3 ANE",
-            capabilities: [.streaming, .batch, .languageDetection, .hotwords, .onDevice],
-            processingMode: .realtimeBoost
-        ),
-        TranscriptionProviderDescriptor(
             id: "gemini",
             displayName: "Google Gemini",
             readinessShortName: "Gemini",
@@ -181,16 +174,17 @@ public enum TranscriptionProviderRegistry {
     /// Sağlayıcı kimliğini normalize eder ve eski/kullanımdan kalkmış
     /// kimlikleri geçerli karşılıklarına eşler.
     ///
-    /// Not: "openai" kimliği artık desteklenmiyor; eski yapılandırmalar
-    /// Apple Speech'e düşürülür (Config katmanındaki mevcut davranış).
+    /// Not: "openai" ve "qwen_asr" kimlikleri artık desteklenmiyor; eski
+    /// yapılandırmalar varsayılan yerel motora (`tinyasr`) düşürülür.
     public static func normalize(_ providerID: String) -> String {
         let trimmed = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmed.isEmpty || trimmed == "openai" { return defaultProviderID }
+        if trimmed.isEmpty || trimmed == "openai"
+            || trimmed == "qwen_asr" || trimmed == "whisper_ane"
+            || trimmed == "qwen" || trimmed == "qwen3" || trimmed == "qwen3_asr" {
+            return defaultProviderID
+        }
         if trimmed == "tiny_asr" || trimmed == "tiny-asr" || trimmed == "telegram" || trimmed == "telegram_tinyasr" {
             return "tinyasr"
-        }
-        if trimmed == "whisper_ane" || trimmed == "qwen" || trimmed == "qwen3" || trimmed == "qwen3_asr" {
-            return "qwen_asr"
         }
         return all.contains { $0.id == trimmed } ? trimmed : defaultProviderID
     }

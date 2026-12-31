@@ -792,7 +792,7 @@ public class AudioRecorder: NSObject {
 
     // MARK: - Kayıt Başlatma & Sıfır Gecikmeli Uyanma (Instant Warm Start)
 
-    /// CoreML ses modellerini (Silero VAD v6 + seçili DPDFNet/GTCRN temizleyici) belleğe yükler.
+    /// Sinirsel ses modellerini (Accelerate Silero VAD v6 + seçili CoreML DPDFNet/GTCRN temizleyici) belleğe yükler.
     /// Arka planda `warm()` sırasında çağrıldığı için kısayola basıldığında sıfır yükleme gecikmesi sağlar;
     /// kullanıcı Ayarlar'dan modeli değiştirirse bir sonraki ısınmada veya kayıtta seçili modeli yükler.
     private func prewarmNeuralModelsIfNeeded() {

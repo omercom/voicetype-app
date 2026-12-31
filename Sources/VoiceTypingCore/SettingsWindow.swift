@@ -153,8 +153,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
     private var assemblyAIKeyField: NSTextField!
     private var assemblyAIModelPopUp: NSPopUpButton!
     private var assemblyAIStatusLabel: NSTextField!
-    private var qwenModelPopUp: NSPopUpButton!
-    private var qwenStatusLabel: NSTextField!
     private var geminiModelOptions: [ModelOption] = ConfigManager.availableGeminiModels
 
     // Tab: Gelişmiş & Kısayollar (Advanced & Snippets)
@@ -999,7 +997,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let rootContainer = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 1440))
+        let rootContainer = FlippedContentView(frame: NSRect(x: 0, y: 0, width: 635, height: 1280))
         scrollView.documentView = rootContainer
 
         // 1. Dikte Sağlayıcı (Active Provider · Sağ ⌘)
@@ -1023,7 +1021,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         providerPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 14, width: 440, height: 26), pullsDown: false)
         providerPopUp.addItem(withTitle: "TinyASR (Çevrimdışı · 75 Dil)")
         providerPopUp.addItem(withTitle: "Apple Speech (Canlı Akış / 0 Kota)")
-        providerPopUp.addItem(withTitle: "Qwen3-ASR (ANE · Çevrimdışı)")
         providerPopUp.addItem(withTitle: "Google Gemini Live (Canlı Akış)")
         providerPopUp.addItem(withTitle: "Groq Whisper (whisper-large-v3)")
         providerPopUp.addItem(withTitle: "AssemblyAI (STT 3.7 Realtime / Dictation)")
@@ -1090,8 +1087,8 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
 
         rootContainer.addSubview(createSeparator(y: 220))
 
-        // Kalan bölümler (Apple, Çeviri, Gemini, Groq, AssemblyAI, Qwen3-ASR)
-        let container = FlippedContentView(frame: NSRect(x: 0, y: 142, width: 635, height: 1295))
+        // Kalan bölümler (Apple, Çeviri, Gemini, Groq, AssemblyAI)
+        let container = FlippedContentView(frame: NSRect(x: 0, y: 142, width: 635, height: 1130))
         rootContainer.addSubview(container)
 
         // 2. 🍎 Apple (Çevrimdışı Dikte)
@@ -1433,31 +1430,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         promptUnsupportedLabel.isHidden = true
         container.addSubview(promptUnsupportedLabel)
 
-        container.addSubview(createSeparator(y: 1118))
-
-        // 8. Qwen3-ASR (Apple Neural Engine)
-        let qwenSection = createSectionLabel(text: "Qwen3-ASR (ANE)", y: 1132)
-        container.addSubview(qwenSection)
-
-        qwenStatusLabel = NSTextField(labelWithString: "🟡 Durum kontrol ediliyor...")
-        qwenStatusLabel.frame = NSRect(x: 175, y: 1130, width: 440, height: 20)
-        qwenStatusLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        qwenStatusLabel.textColor = .secondaryLabelColor
-        container.addSubview(qwenStatusLabel)
-
-        qwenModelPopUp = NSPopUpButton(frame: NSRect(x: 175, y: 1156, width: 440, height: 26), pullsDown: false)
-        for m in ConfigManager.availableQwenModels {
-            qwenModelPopUp.addItem(withTitle: m.name)
-            qwenModelPopUp.lastItem?.representedObject = m.id
-        }
-        qwenModelPopUp.target = self
-        qwenModelPopUp.action = #selector(qwenModelChanged(_:))
-        container.addSubview(qwenModelPopUp)
-
-        let qwenNote = createNoteLabel(text: "Apple Neural Engine (CoreML) üzerinde %100 yerel ve süreç-içi çalışır; Python gerekmez, Türkçe + İngilizce teknik terimleri ve Özel Sözlük bağlamını doğrudan çözer.", y: 1188)
-        qwenNote.frame = NSRect(x: 175, y: 1188, width: 440, height: 34)
-        container.addSubview(qwenNote)
-
         return scrollView
     }
 
@@ -1465,7 +1437,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         switch provider.id {
         case "tinyasr": return "TinyASR"
         case "apple": return "Apple"
-        case "qwen_asr": return "Qwen3"
         default: return provider.readinessShortName
         }
     }
@@ -1482,15 +1453,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             providerNoteLabel.stringValue = AppleSpeechAnalyzerSupport.isAvailableOnCurrentOS
                 ? "🍎 Apple (Çevrimdışı): İnternet gerektirmez, ücretsizdir ve süre sınırı olmadan Mac'inizde çalışır."
                 : "🍎 Apple: Mac'inizde yerel konuşma tanıma ile çalışır. Ücretsizdir; konuşma izni gerekir."
-        case "qwen_asr":
-            let modelID = selectedQwenModelID
-            let name = QwenASRTranscriber.displayName(for: modelID)
-            let setupScript = (QwenASRTranscriber.effectiveModelID(modelID) == QwenASRTranscriber.fastModelID)
-                ? "./scripts/setup-qwen-asr-0.6b-ane.sh"
-                : "./scripts/setup-qwen-asr-ane.sh"
-            providerNoteLabel.stringValue = QwenASRTranscriber.isInstalled(model: modelID)
-                ? "🧠 \(name): %100 çevrimdışı CoreML ANE üzerinde canlı önizlemeyle çalışır; Türkçe + İngilizce teknik terimleri ve Özel Sözlük bağlamını çözer."
-                : "⚠️ \(name) henüz kurulmadı. Terminalde \(setupScript) çalıştırın."
         case "gemini":
             providerNoteLabel.stringValue = "✨ Google Gemini: API anahtarı ve internet bağlantısı gerekir; seçili modele göre canlı veya normal deşifre kullanılır."
         case "groq":
@@ -1545,31 +1507,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         } else {
             groqStatusLabel.stringValue = "🟢 API anahtarı girildi · Kullanımdan önce bağlantıyı test edin"
             groqStatusLabel.textColor = .systemGreen
-        }
-
-        let qwenID = selectedQwenModelID
-        let qwenName = QwenASRTranscriber.displayName(for: qwenID)
-        if QwenASRTranscriber.isInstalled(model: qwenID) {
-            switch Transcriber.shared.qwenASREngineState {
-            case .ready:
-                qwenStatusLabel?.stringValue = "🟢 Hazır · ANE'de yüklü (\(qwenName) · Türkçe + İngilizce)"
-                qwenStatusLabel?.textColor = .systemGreen
-            case .loading:
-                qwenStatusLabel?.stringValue = "🟡 Yükleniyor (\(qwenName) · CoreML ANE…)"
-                qwenStatusLabel?.textColor = .systemOrange
-            case .idle:
-                qwenStatusLabel?.stringValue = "🟢 Kurulu (\(qwenName) · Türkçe + İngilizce)"
-                qwenStatusLabel?.textColor = .systemGreen
-            case .failed(let message):
-                qwenStatusLabel?.stringValue = "🔴 Yükleme hatası: \(message)"
-                qwenStatusLabel?.textColor = .systemRed
-            }
-        } else {
-            let script = (QwenASRTranscriber.effectiveModelID(qwenID) == QwenASRTranscriber.fastModelID)
-                ? "./scripts/setup-qwen-asr-0.6b-ane.sh"
-                : "./scripts/setup-qwen-asr-ane.sh"
-            qwenStatusLabel?.stringValue = "🟡 Kurulu değil · \(script) çalıştırın"
-            qwenStatusLabel?.textColor = .systemOrange
         }
     }
 
@@ -1806,22 +1743,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         autoSave()
         refreshTinyASRStatusUI(selectPackForCurrentLanguage: false)
         updateProviderNote(for: selectedProviderID)
-    }
-
-    private var selectedQwenModelID: String {
-        if let id = qwenModelPopUp?.selectedItem?.representedObject as? String, !id.isEmpty {
-            return id
-        }
-        return QwenASRTranscriber.defaultModel
-    }
-
-    @objc private func qwenModelChanged(_ sender: NSPopUpButton) {
-        // TinyASR dil paketi görünümünü aktif dile hizala
-        refreshTinyASRStatusUI(selectPackForCurrentLanguage: true)
-
-        updateProviderStatusLabels()
-        updateProviderNote(for: selectedProviderID)
-        autoSave()
     }
 
     @objc private func promptPresetChanged(_ sender: NSPopUpButton) {
@@ -2416,7 +2337,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(neuralDenoiserModelPopUp)
 
         neuralVADCheckbox = NSButton(
-            checkboxWithTitle: "Sinirsel İnsan Sesi Algılama (CoreML Silero VAD · Gürültüde Doğru Tetik)",
+            checkboxWithTitle: "Sinirsel İnsan Sesi Algılama (Silero VAD · Gürültüde Doğru Tetik)",
             target: self,
             action: #selector(checkboxChanged(_:))
         )
@@ -2442,7 +2363,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         container.addSubview(optimizeMicGainButton)
 
         let dspNote = createNoteLabel(
-            text: "Standart mod AUHAL + 80 Hz HPF + yerel CoreML (DPDFNet & Silero VAD) ile müziği bozmaz ve tamamen çevrimdışı çalışır.",
+            text: "Standart mod AUHAL + 80 Hz HPF + yerel sinirsel DSP (DPDFNet & Silero VAD) ile müziği bozmaz ve tamamen çevrimdışı çalışır.",
             y: 547
         )
         dspNote.frame = NSRect(x: 175, y: 547, width: 440, height: 32)
@@ -2805,16 +2726,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             geminiModelPopUp.selectItem(at: idx)
         } else {
             geminiModelPopUp.selectItem(at: 0)
-        }
-
-        // Qwen3-ASR
-        let qwenModel = QwenASRTranscriber.effectiveModel(cfg.qwen_model)
-        if let qIdx = qwenModelPopUp?.itemArray.firstIndex(where: {
-            ($0.representedObject as? String) == qwenModel
-        }) {
-            qwenModelPopUp.selectItem(at: qIdx)
-        } else {
-            qwenModelPopUp?.selectItem(at: 0)
         }
 
         // TinyASR dil paketi görünümünü aktif dile hizala
@@ -3385,7 +3296,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
                 } else {
                     testConfig.gemini_model = AppConfig.defaultConfig.gemini_model
                 }
-                testConfig.qwen_model = self.selectedQwenModelID
 
                 let lang = self.languageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !lang.isEmpty { testConfig.language = lang }
@@ -3515,7 +3425,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             neuralDenoiserCheckbox?.toolTip = "Yerel CoreML gürültü temizleyici: DPDFNet (fast-dpdfnet) kafe/trafik/fan seslerini güçlü temizler; GTCRN ultra hafiftir."
         }
         neuralDenoiserModelPopUp?.toolTip = "DPDFNet (2.4 MB, ~1% CPU): arka plan konuşması, trafik/korna ve fanda en yüksek netlik. GTCRN (520 KB): en düşük gecikme (16 ms)."
-        neuralVADCheckbox?.toolTip = "CoreML Silero VAD v6: 32 ms karelerle insan sesini gürültüden ayırır ve tuş bırakma son-kuyruğunu akıllı yönetir."
+        neuralVADCheckbox?.toolTip = "Silero VAD v6 (Accelerate): 32 ms karelerle insan sesini gürültüden ayırır ve tuş bırakma son-kuyruğunu akıllı yönetir."
     }
 
     @objc private func optimizeMicGainClicked() {
@@ -3641,8 +3551,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             ? ConfigManager.availableAssemblyAIModels[assemblyIdx].id
             : ConfigManager.defaultAssemblyAIModel
 
-        let qwenModel = selectedQwenModelID
-
         let language = languageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let enableTranslation = translationCheckbox.state == .on
         let targetLanguage = selectedTargetLanguageCode()
@@ -3713,7 +3621,6 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
             cfg.groq_model = groqModel
             cfg.gemini_model = geminiModel
             cfg.assemblyai_model = assemblyModel
-            cfg.qwen_model = qwenModel
             cfg.language = language.isEmpty ? "tr" : language
             cfg.enable_translation = enableTranslation
             cfg.translation_target_language = targetLanguage
@@ -3760,12 +3667,7 @@ public class SettingsWindowController: NSWindowController, NSWindowDelegate, NST
         KeyListener.shared.resetState()
         if selectedProvider == "tinyasr" {
             Transcriber.shared.warmTinyASR(language: ConfigManager.shared.config.language)
-            Transcriber.shared.stopQwenASRWorker()
-        } else if selectedProvider == "qwen_asr" {
-            Transcriber.shared.warmQwenASR(config: ConfigManager.shared.config)
-            Transcriber.shared.stopTinyASRWorker()
         } else {
-            Transcriber.shared.stopQwenASRWorker()
             Transcriber.shared.stopTinyASRWorker()
         }
 

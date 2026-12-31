@@ -95,7 +95,6 @@ public struct AppConfig: Codable {
     public var groq_model: String
     public var gemini_model: String
     public var assemblyai_model: String
-    public var qwen_model: String
     public var language: String
     public var trigger_key: Int
     public var trigger_mode: String
@@ -153,7 +152,7 @@ public struct AppConfig: Codable {
     public var enable_high_pass_filter: Bool // 80 Hz alt-ses/uğultu filtresi
     public var enable_neural_denoiser: Bool // Gerçek zamanlı CoreML sinirsel gürültü temizleyici (Standart mod)
     public var neural_denoiser_model: String // "dpdfnet" (varsayılan, fast-dpdfnet) veya "gtcrn" (hafif)
-    public var enable_neural_vad: Bool // Silero VAD v6 gerçek zamanlı CoreML insan sesi algılama
+    public var enable_neural_vad: Bool // Silero VAD v6 gerçek zamanlı Accelerate insan sesi algılama
     public var enable_pre_roll_buffer: Bool // Sıcak bekleme sırasında 250 ms ön-tampon (ilk hece koruması)
 
     public static let defaultGeminiSystemPrompt = "Sen profesyonel bir ses deşifre asistanısın. Kullanıcının konuşmasını dinle ve doğrudan yazıya dök. Asla selamlama, özet, onaylama ('Tabii ki', 'Anladım' gibi) veya fazladan yorum ekleme; sadece konuşulan metni temiz, doğru imla ve akıcı bir dille yaz."
@@ -166,7 +165,6 @@ public struct AppConfig: Codable {
         groq_model: "whisper-large-v3",
         gemini_model: ConfigManager.defaultGeminiLiveModel,
         assemblyai_model: ConfigManager.defaultAssemblyAIModel,
-        qwen_model: QwenASRTranscriber.defaultModelID,
         language: "tr",
         trigger_key: 54,
         trigger_mode: "hold",
@@ -218,7 +216,7 @@ public struct AppConfig: Codable {
     )
 
     enum CodingKeys: String, CodingKey {
-        case provider, groq_api_key, gemini_api_key, assemblyai_api_key, groq_model, gemini_model, assemblyai_model, qwen_model
+        case provider, groq_api_key, gemini_api_key, assemblyai_api_key, groq_model, gemini_model, assemblyai_model
         case language, trigger_key, trigger_mode, play_sounds, restore_clipboard
         case paste_delay_ms, min_record_duration, mute_system_audio, pause_media_playback
         case background_audio_mode, enable_microphone_boost, show_dock_icon
@@ -243,7 +241,6 @@ public struct AppConfig: Codable {
         groq_model: String,
         gemini_model: String,
         assemblyai_model: String = ConfigManager.defaultAssemblyAIModel,
-        qwen_model: String = QwenASRTranscriber.defaultModelID,
         language: String,
         trigger_key: Int,
         trigger_mode: String,
@@ -300,7 +297,6 @@ public struct AppConfig: Codable {
         self.groq_model = groq_model
         self.gemini_model = gemini_model
         self.assemblyai_model = assemblyai_model
-        self.qwen_model = qwen_model
         self.language = language
         self.trigger_key = trigger_key
         self.trigger_mode = trigger_mode
@@ -360,8 +356,6 @@ public struct AppConfig: Codable {
         groq_model = try container.decodeIfPresent(String.self, forKey: .groq_model) ?? "whisper-large-v3"
         gemini_model = try container.decodeIfPresent(String.self, forKey: .gemini_model) ?? ConfigManager.defaultGeminiLiveModel
         assemblyai_model = try container.decodeIfPresent(String.self, forKey: .assemblyai_model) ?? ConfigManager.defaultAssemblyAIModel
-        let decodedQwen = try container.decodeIfPresent(String.self, forKey: .qwen_model) ?? QwenASRTranscriber.defaultModelID
-        qwen_model = QwenASRTranscriber.effectiveModelID(decodedQwen)
         language = try container.decodeIfPresent(String.self, forKey: .language) ?? "tr"
         trigger_key = try container.decodeIfPresent(Int.self, forKey: .trigger_key) ?? 54
         trigger_mode = try container.decodeIfPresent(String.self, forKey: .trigger_mode) ?? "hold"
@@ -553,21 +547,6 @@ public class ConfigManager {
         let normalized = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized.isEmpty || normalized.contains("realtime")
     }
-
-    public static let availableQwenModels: [ModelOption] = [
-        ModelOption(
-            id: QwenASRTranscriber.fastModelID,
-            name: "Qwen3-ASR 0.6B Türkçe · ANE (Hızlı)",
-            price: "Ücretsiz (Yerel ANE)",
-            speed: "Çok Hızlı · Apple Neural Engine"
-        ),
-        ModelOption(
-            id: QwenASRTranscriber.defaultModelID,
-            name: "Qwen3-ASR 1.7B Türkçe · ANE (Yüksek Doğruluk)",
-            price: "Ücretsiz (Yerel ANE)",
-            speed: "Dengeli · Apple Neural Engine"
-        )
-    ]
 
     public static func normalizedGeminiModelID(_ model: String) -> String {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

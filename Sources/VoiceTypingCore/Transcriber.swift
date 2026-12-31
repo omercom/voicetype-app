@@ -1453,7 +1453,6 @@ public class Transcriber {
     }()
 
     private let seda = SedaTranscriber()
-    private let qwenASR = QwenASRTranscriber()
     private let tinyASR = TinyASRTranscriber()
 
     private init() {}
@@ -1495,7 +1494,6 @@ public class Transcriber {
 
     public func cancel() {
         seda.cancel()
-        qwenASR.cancel()
         lock.lock()
         defer { lock.unlock() }
         batchGeneration &+= 1
@@ -1634,42 +1632,6 @@ public class Transcriber {
         tinyASR.downloadPack(packID: packID, onProgress: onProgress, completion: completion)
     }
 
-    public func startLiveQwenASRSession(
-        config: AppConfig,
-        onInterim: ((String) -> Void)? = nil,
-        completion: @escaping (TranscriptionResult) -> Void
-    ) -> any LiveStreamSession {
-        let session = qwenASR.startLive(
-            model: config.qwen_model,
-            language: config.language,
-            customVocabulary: config.custom_vocabulary,
-            onInterim: onInterim,
-            completion: completion
-        )
-        lock.lock()
-        activeLiveSession = session
-        lock.unlock()
-        return session
-    }
-
-    public func warmQwenASR(config: AppConfig) {
-        qwenASR.warm(model: config.qwen_model)
-    }
-
-    public func stopQwenASRWorker() {
-        qwenASR.stopWorker()
-    }
-
-    /// Qwen3-ASR ANE motorunun anlık yükleme durumu (menü / HUD / ayarlar için).
-    public var qwenASREngineState: QwenASREngineState {
-        qwenASR.engineState
-    }
-
-    /// Yükleme durumu değiştiğinde (ana thread'de) çağrılacak gözlemciyi kaydeder.
-    public func setQwenASREngineStateObserver(_ observer: @escaping (QwenASREngineState) -> Void) {
-        qwenASR.onEngineStateChanged = observer
-    }
-
     public func warmAppleSpeech(language: String) {
         if AppleSpeechAnalyzerSupport.isAvailableOnCurrentOS {
             AppleSpeechAnalyzerSupport.prewarmAndEnsureLocale(language)
@@ -1774,14 +1736,6 @@ public class Transcriber {
                 language: config.language,
                 customVocabulary: config.custom_vocabulary,
                 targetContext: targetContext,
-                completion: completion
-            )
-        case "qwen_asr":
-            qwenASR.transcribe(
-                audioData: audioData,
-                model: config.qwen_model,
-                language: config.language,
-                customVocabulary: config.custom_vocabulary,
                 completion: completion
             )
         default:

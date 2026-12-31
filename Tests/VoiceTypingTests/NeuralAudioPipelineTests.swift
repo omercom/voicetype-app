@@ -130,13 +130,24 @@ final class NeuralAudioPipelineTests: XCTestCase {
 
         let chunkedProbability = try XCTUnwrap(chunkedMaximum)
         XCTAssertEqual(chunkedProbability, singlePassProbability, accuracy: 1e-6)
+
+        // CoreML SileroVAD.mlmodelc referans çıktısıyla altın parite doğrulaması (<= 1e-5)
+        XCTAssertEqual(singlePassProbability, 0.5695394, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(singlePassVAD.latestProbability), 0.0011854, accuracy: 1e-5)
+
+        // Hizasız (1 bayt kaydırılmış) PCM16 tamponu ve reset() bit-exact determinizmi
+        var unaligned = Data([0xAA])
+        unaligned.append(pcm)
+        singlePassVAD.reset()
+        let secondPassProbability = try XCTUnwrap(singlePassVAD.processPCM16(unaligned.subdata(in: 1..<unaligned.count)))
+        XCTAssertEqual(secondPassProbability, singlePassProbability)
     }
 
     // MARK: - Bundled CoreML Models
 
     func testBundledCoreMLModelsLoadAndRun() {
         let vad = NeuralSpeechVAD.loadBundled()
-        XCTAssertNotNil(vad, "SileroVAD.mlmodelc paket içinde bulunup yüklenmelidir")
+        XCTAssertNotNil(vad, "SileroVAD.bin paket içinde bulunup yüklenmelidir")
         if let vad {
             let silence = Data(count: 512 * 4 * MemoryLayout<Int16>.size)
             let p = vad.processPCM16(silence)
