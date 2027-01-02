@@ -219,6 +219,12 @@ final class TinyASRLoadedModel: @unchecked Sendable {
     }
 
     func matchingLanguageCode(for requested: String) -> String? {
+        let trimmed = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        if !trimmed.isEmpty, let exactRaw = supportedLanguages.first(where: { $0.lowercased() == trimmed }) {
+            return exactRaw
+        }
         let normalized = TinyASRTranscriber.normalizeLanguageCode(requested)
         if let exact = supportedLanguages.first(where: { $0.lowercased() == normalized }) {
             return exact
@@ -297,10 +303,11 @@ public final class TinyASRTranscriber: @unchecked Sendable {
     public static let lidFilename = "tinylid.bin"
     public static let defaultPackID = "tr-az"
 
-    /// TelegramMessenger/TinyASR deposundaki tüm dil paketleri (38 paket · 75 dil).
-    /// Öncelikli paketler (TR, EN, DE/FR, RU, AR, NL/Nordic, PL/CS, ZH, JA, KO) üstte sıralanır.
+    /// TelegramMessenger/TinyASR deposundaki tüm dil paketleri (39 paket · 75 dil).
+    /// Öncelikli paketler (TR, EN v11 dedicated, ES/IT/PT, DE/FR, RU, AR, NL/Nordic, PL/CS, ZH, JA, KO) üstte sıralanır.
     public static let allPacks: [TinyASRModelPack] = [
         TinyASRModelPack(id: "tr-az", filename: "tr-az.tzf", displayName: "Türkçe · Azerbaycanca (29.9 MiB)", languages: ["tr", "az"], sizeMiB: 29.9),
+        TinyASRModelPack(id: "en", filename: "en.tzf", displayName: "İngilizce · Özel TZF8 (33.7 MiB · En Yüksek Doğruluk)", languages: ["en"], sizeMiB: 33.7),
         TinyASRModelPack(id: "en-es-it-pt", filename: "en-es-it-pt.tzf", displayName: "İngilizce · İspanyolca · İtalyanca · Portekizce (30.7 MiB)", languages: ["en", "es", "it", "pt"], sizeMiB: 30.7),
         TinyASRModelPack(id: "fr-de", filename: "fr-de.tzf", displayName: "Almanca · Fransızca (30.8 MiB)", languages: ["fr", "de"], sizeMiB: 30.8),
         TinyASRModelPack(id: "en-ru-uk", filename: "en-ru-uk.tzf", displayName: "İngilizce · Rusça · Ukraynaca (31.9 MiB)", languages: ["en", "ru", "uk"], sizeMiB: 31.9),

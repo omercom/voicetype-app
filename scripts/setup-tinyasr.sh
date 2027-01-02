@@ -3,7 +3,7 @@ set -euo pipefail
 
 # TinyASR (TelegramMessenger/TinyASR) native kütüphane ve model kurulum betiği.
 # Kullanım:
-#   ./scripts/setup-tinyasr.sh                  # Varsayılan: tr-az + en-es-it-pt + VAD + TinyPar + TinyLID
+#   ./scripts/setup-tinyasr.sh                  # Varsayılan: tr-az + en + VAD + TinyPar + TinyLID
 #   ./scripts/setup-tinyasr.sh tr-az fr-de      # Belirli dil paketlerini indir
 #   VOICETYPE_REBUILD_TINYASR_LIB=1 ./scripts/setup-tinyasr.sh  # libtinyasr.a'yı kaynak koddan yeniden derle
 
@@ -14,7 +14,7 @@ HF_BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
 if [ "$#" -gt 0 ]; then
     PACKS=("$@")
 else
-    PACKS=("tr-az" "en-es-it-pt")
+    PACKS=("tr-az" "en")
 fi
 
 mkdir -p "$MODEL_DIR"

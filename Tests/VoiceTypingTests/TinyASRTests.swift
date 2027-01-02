@@ -31,7 +31,7 @@ final class TinyASRTests: XCTestCase {
     }
 
     func testNativeLibraryVersionIsLoaded() {
-        XCTAssertGreaterThanOrEqual(TinyASRTranscriber.libraryVersion, 10)
+        XCTAssertGreaterThanOrEqual(TinyASRTranscriber.libraryVersion, 11)
     }
 
     func testTranscriptAccumulatorJoinsWordsAndParagraphs() {
@@ -52,7 +52,8 @@ final class TinyASRTests: XCTestCase {
     func testLanguagePackResolutionCoversTurkishEnglishGermanAndAuto() {
         XCTAssertEqual(TinyASRTranscriber.preferredPack(for: "tr").id, "tr-az")
         XCTAssertEqual(TinyASRTranscriber.preferredPack(for: "tr-TR").id, "tr-az")
-        XCTAssertEqual(TinyASRTranscriber.preferredPack(for: "en-US").id, "en-es-it-pt")
+        XCTAssertEqual(TinyASRTranscriber.preferredPack(for: "en-US").id, "en")
+        XCTAssertEqual(TinyASRTranscriber.preferredPack(for: "es").id, "en-es-it-pt")
         XCTAssertEqual(TinyASRTranscriber.preferredPack(for: "de").id, "fr-de")
         XCTAssertEqual(TinyASRTranscriber.preferredPack(for: "ar").id, "ar")
     }
@@ -120,7 +121,7 @@ final class TinyASRTests: XCTestCase {
         guard TinyASRTranscriber.isInstalled(language: "en"),
               TinyASRTranscriber.isInstalled(language: "tr"),
               TinyASRTranscriber.isLIDInstalled() else {
-            throw XCTSkip("TinyASR tr-az + en-es-it-pt + tinylid kurulu değil.")
+            throw XCTSkip("TinyASR tr-az + en + tinylid kurulu değil.")
         }
 
         let wavData = try synthesizeSpeechWAV(text: "Hello world, this is a fast local speech recognition test.", voice: "Samantha")
