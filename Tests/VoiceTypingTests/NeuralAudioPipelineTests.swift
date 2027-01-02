@@ -143,6 +143,134 @@ final class NeuralAudioPipelineTests: XCTestCase {
         XCTAssertEqual(secondPassProbability, singlePassProbability)
     }
 
+    func testNormalizedVADChunkingMatchesSinglePassAndResetIsDeterministic() throws {
+        let singlePassVAD = try XCTUnwrap(NeuralSpeechVAD.loadBundled())
+        let chunkedVAD = try XCTUnwrap(NeuralSpeechVAD.loadBundled())
+
+        let sampleCount = 8_731
+        var pcm = Data()
+        pcm.reserveCapacity(sampleCount * MemoryLayout<Int16>.size)
+        for index in 0..<sampleCount {
+            let time = Float(index) / Float(NeuralSpeechVAD.sampleRate)
+            // Kısık sinyal (~ -32 dBFS) -> normalizer kazanç rampasını gerçekten çalıştırır
+            let signal = 0.008 * sin(2 * Float.pi * 220 * time)
+                + 0.004 * sin(2 * Float.pi * 1_100 * time)
+            var sample = Int16((signal * 32_767).rounded()).littleEndian
+            withUnsafeBytes(of: &sample) { pcm.append(contentsOf: $0) }
+        }
+
+        var singleNorm = VADInputLevelNormalizer()
+        let singlePassProbability = try XCTUnwrap(singlePassVAD.processPCM16(pcm, normalizer: &singleNorm))
+        let singlePassLatest = try XCTUnwrap(singlePassVAD.latestProbability)
+
+        var chunkedNorm = VADInputLevelNormalizer()
+        let chunkSizes = [137, 1_024, 509, 2_048, 77, 683]
+        var chunkedMaximum: Float?
+        var offset = 0
+        var chunkIndex = 0
+        while offset < pcm.count {
+            let byteCount = min(chunkSizes[chunkIndex % chunkSizes.count] * MemoryLayout<Int16>.size,
+                                pcm.count - offset)
+            let p = chunkedVAD.processPCM16(pcm.subdata(in: offset..<(offset + byteCount)), normalizer: &chunkedNorm)
+            if let p {
+                chunkedMaximum = max(chunkedMaximum ?? 0, p)
+            }
+            offset += byteCount
+            chunkIndex += 1
+        }
+
+        XCTAssertEqual(try XCTUnwrap(chunkedMaximum), singlePassProbability, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(chunkedVAD.latestProbability), singlePassLatest, accuracy: 1e-6)
+        XCTAssertEqual(chunkedNorm.currentGain, singleNorm.currentGain, accuracy: 1e-6)
+
+        // Reset sonrası bit-exact determinizm
+        singlePassVAD.reset()
+        singleNorm.reset()
+        XCTAssertEqual(singleNorm.currentGain, 1.0)
+        let replayProbability = try XCTUnwrap(singlePassVAD.processPCM16(pcm, normalizer: &singleNorm))
+        XCTAssertEqual(replayProbability, singlePassProbability)
+    }
+
+    func testVADInputLevelNormalizerRescuesQuietSignalAndStaysUnityOnNormalAndDC() throws {
+        let vad = try XCTUnwrap(NeuralSpeechVAD.loadBundled())
+        var norm = VADInputLevelNormalizer()
+        var scratch = [Float](repeating: 0, count: NeuralSpeechVAD.frameSamples)
+
+        // 1. Normal seviye konuşma benzeri sinyal (~ -16 dBFS) -> tam 1.0x şeffaf geçiş
+        let normalFrame: [Float] = (0..<NeuralSpeechVAD.frameSamples).map { i in
+            0.22 * sin(2 * Float.pi * 220 * Float(i) / 16_000.0)
+        }
+        var gain: Float = 1.0
+        for _ in 0..<8 {
+            normalFrame.withUnsafeBufferPointer { src in
+                scratch.withUnsafeMutableBufferPointer { dst in
+                    gain = norm.normalizeFrame(from: src.baseAddress!, into: dst.baseAddress!, count: NeuralSpeechVAD.frameSamples)
+                }
+            }
+            norm.observeSpeechProbability(0.9)
+        }
+        XCTAssertEqual(gain, 1.0, accuracy: 1e-4)
+
+        // 2. Kısık sinyal (~ -38 dBFS) -> en az +15 dB (~5.6x) yükseltilir ama tepe kırpmaz
+        norm.reset()
+        let quietFrame: [Float] = (0..<NeuralSpeechVAD.frameSamples).map { i in
+            0.015 * sin(2 * Float.pi * 220 * Float(i) / 16_000.0)
+        }
+        var maxSampleAfterNorm: Float = 0
+        for _ in 0..<12 {
+            quietFrame.withUnsafeBufferPointer { src in
+                scratch.withUnsafeMutableBufferPointer { dst in
+                    gain = norm.normalizeFrame(from: src.baseAddress!, into: dst.baseAddress!, count: NeuralSpeechVAD.frameSamples)
+                }
+            }
+            norm.observeSpeechProbability(0.85)
+            maxSampleAfterNorm = max(maxSampleAfterNorm, scratch.map { abs($0) }.max() ?? 0)
+        }
+        XCTAssertGreaterThan(gain, 5.0)
+        XCTAssertLessThanOrEqual(maxSampleAfterNorm, norm.peakCeiling + 1e-3)
+
+        // 3. Sabit +DC ofset (+0.35) -> DC tamamen sıfırlanır ve Silero false-alarm vermez
+        vad.reset()
+        norm.reset()
+        let dcFrame = [Float](repeating: 0.35, count: NeuralSpeechVAD.frameSamples)
+        for _ in 0..<20 {
+            dcFrame.withUnsafeBufferPointer { src in
+                scratch.withUnsafeMutableBufferPointer { dst in
+                    _ = norm.normalizeFrame(from: src.baseAddress!, into: dst.baseAddress!, count: NeuralSpeechVAD.frameSamples)
+                }
+            }
+            let p = try XCTUnwrap(vad.processFrame(scratch))
+            norm.observeSpeechProbability(p)
+            XCTAssertLessThan(p, 0.20)
+        }
+        XCTAssertLessThan(scratch.map { abs($0) }.max() ?? 1.0, 1e-5)
+
+        // 4. NaN/Inf zehirleme koruması + kendini iyileştirme (code-vad değişmezi #2)
+        vad.reset()
+        norm.reset()
+        var nanFrame = [Float](repeating: 0, count: NeuralSpeechVAD.frameSamples)
+        nanFrame[10] = .nan
+        nanFrame[20] = .infinity
+        // Hem normalleştirici hem doğrudan ham Silero yolu sonlu [0, 1] dönüp sonraki geçerli karede toparlanmalıdır.
+        nanFrame.withUnsafeBufferPointer { src in
+            scratch.withUnsafeMutableBufferPointer { dst in
+                let g = norm.normalizeFrame(from: src.baseAddress!, into: dst.baseAddress!, count: NeuralSpeechVAD.frameSamples)
+                XCTAssertTrue(g.isFinite)
+            }
+        }
+        XCTAssertTrue(scratch.allSatisfy { $0 == 0 })
+
+        let rawNanProb = vad.processFrame(nanFrame)
+        XCTAssertNotNil(rawNanProb)
+        XCTAssertTrue((rawNanProb ?? -1).isFinite)
+        XCTAssertEqual(rawNanProb ?? -1, 0.0)
+
+        let recoveryProb = try XCTUnwrap(vad.processFrame(normalFrame))
+        XCTAssertTrue(recoveryProb.isFinite)
+        XCTAssertGreaterThanOrEqual(recoveryProb, 0.0)
+        XCTAssertLessThanOrEqual(recoveryProb, 1.0)
+    }
+
     // MARK: - Bundled CoreML Models
 
     func testBundledCoreMLModelsLoadAndRun() {

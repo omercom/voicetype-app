@@ -19,6 +19,7 @@ public class AudioRecorder: NSObject {
     private var neuralDenoiser: (any NeuralAudioDenoiser)?
     private var loadedNeuralDenoiserModel: NeuralDenoiserModel?
     private var neuralVAD: NeuralSpeechVAD?
+    private var vadInputNormalizer = VADInputLevelNormalizer()
     private var neuralVADLoaded = false
     private var neuralDenoiserEnabledForRecording = false
     private var neuralVADEnabledForRecording = false
@@ -254,6 +255,7 @@ public class AudioRecorder: NSObject {
             preRollBuffer.reset()
             neuralDenoiser?.reset()
             neuralVAD?.reset()
+            vadInputNormalizer.reset()
             converterLock.unlock()
 
             lock.lock()
@@ -1064,9 +1066,9 @@ public class AudioRecorder: NSObject {
             let vadProbability: Float?
             if vadEnabled, let vad = neuralVAD {
                 if !denoisedChunk.isEmpty {
-                    vadProbability = vad.processPCM16(denoisedChunk)
+                    vadProbability = vad.processPCM16(denoisedChunk, normalizer: &vadInputNormalizer)
                 } else if !denoiserEnabled {
-                    vadProbability = vad.processPCM16(rawChunk)
+                    vadProbability = vad.processPCM16(rawChunk, normalizer: &vadInputNormalizer)
                 } else {
                     vadProbability = vad.latestProbability
                 }
@@ -1291,6 +1293,7 @@ public class AudioRecorder: NSObject {
         MicrophoneBoostProcessor.shared.reset()
         neuralDenoiser?.reset()
         neuralVAD?.reset()
+        vadInputNormalizer.reset()
         let activeDenoiser = wantNeuralDenoiser && (neuralDenoiser != nil)
         let activeVAD = wantNeuralVAD && (neuralVAD != nil)
         neuralDenoiserEnabledForRecording = activeDenoiser
@@ -1308,9 +1311,9 @@ public class AudioRecorder: NSObject {
                 }
                 if activeVAD, let vad = neuralVAD {
                     if !denoised.isEmpty {
-                        preRollVadProbability = vad.processPCM16(denoised)
+                        preRollVadProbability = vad.processPCM16(denoised, normalizer: &vadInputNormalizer)
                     } else if !activeDenoiser {
-                        preRollVadProbability = vad.processPCM16(preRollRaw)
+                        preRollVadProbability = vad.processPCM16(preRollRaw, normalizer: &vadInputNormalizer)
                     }
                 }
                 if !denoised.isEmpty {
@@ -1663,6 +1666,7 @@ public class AudioRecorder: NSObject {
             if wasRecording {
                 self.neuralDenoiser?.reset()
                 self.neuralVAD?.reset()
+                self.vadInputNormalizer.reset()
             }
             self.converterLock.unlock()
 
@@ -1730,6 +1734,7 @@ public class AudioRecorder: NSObject {
         preRollBuffer.reset()
         neuralDenoiser?.reset()
         neuralVAD?.reset()
+        vadInputNormalizer.reset()
         converterLock.unlock()
         flushChunkDeliveryQueue()
 

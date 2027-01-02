@@ -275,44 +275,46 @@ public final class StreamingNeuralDenoiser: NeuralAudioDenoiser {
             mixPtr[nyqBase] = fftImag[0] * 0.5
             mixPtr[nyqBase + riStride] = 0.0
 
-            do {
-                let provider = try MLDictionaryFeatureProvider(dictionary: [
-                    "mix": MLFeatureValue(multiArray: mixArray),
-                    "conv_cache": MLFeatureValue(multiArray: convCache),
-                    "tra_cache": MLFeatureValue(multiArray: traCache),
-                    "inter_cache": MLFeatureValue(multiArray: interCache)
-                ])
-                let output = try model.prediction(from: provider)
-                if let nextConv = output.featureValue(for: "conv_cache_out")?.multiArrayValue,
-                   let nextTra = output.featureValue(for: "tra_cache_out")?.multiArrayValue,
-                   let nextInter = output.featureValue(for: "inter_cache_out")?.multiArrayValue,
-                   let enh = output.featureValue(for: "enh")?.multiArrayValue {
-                    convCache = nextConv
-                    traCache = nextTra
-                    interCache = nextInter
+            autoreleasepool {
+                do {
+                    let provider = try MLDictionaryFeatureProvider(dictionary: [
+                        "mix": MLFeatureValue(multiArray: mixArray),
+                        "conv_cache": MLFeatureValue(multiArray: convCache),
+                        "tra_cache": MLFeatureValue(multiArray: traCache),
+                        "inter_cache": MLFeatureValue(multiArray: interCache)
+                    ])
+                    let output = try model.prediction(from: provider)
+                    if let nextConv = output.featureValue(for: "conv_cache_out")?.multiArrayValue,
+                       let nextTra = output.featureValue(for: "tra_cache_out")?.multiArrayValue,
+                       let nextInter = output.featureValue(for: "inter_cache_out")?.multiArrayValue,
+                       let enh = output.featureValue(for: "enh")?.multiArrayValue {
+                        Self.copyMultiArray(from: nextConv, to: convCache)
+                        Self.copyMultiArray(from: nextTra, to: traCache)
+                        Self.copyMultiArray(from: nextInter, to: interCache)
 
-                    let enhPtr = enh.dataPointer.bindMemory(to: Float.self, capacity: enh.count)
-                    let enhBinStride = enh.strides[1].intValue
-                    let enhRIStride = enh.strides[3].intValue
+                        let enhPtr = enh.dataPointer.bindMemory(to: Float.self, capacity: enh.count)
+                        let enhBinStride = enh.strides[1].intValue
+                        let enhRIStride = enh.strides[3].intValue
 
-                    // vDSP ters FFT'si için DC -> real[0], Nyquist -> imag[0] paketle.
-                    let dc = enhPtr[0]
-                    let nyq = enhPtr[Self.hopSize * enhBinStride]
-                    fftReal[0] = dc.isFinite ? dc : 0.0
-                    fftImag[0] = nyq.isFinite ? nyq : 0.0
-                    for k in 1..<Self.hopSize {
-                        let baseIdx = k * enhBinStride
-                        let re = enhPtr[baseIdx]
-                        let im = enhPtr[baseIdx + enhRIStride]
-                        fftReal[k] = re.isFinite ? re : 0.0
-                        fftImag[k] = im.isFinite ? im : 0.0
+                        // vDSP ters FFT'si için DC -> real[0], Nyquist -> imag[0] paketle.
+                        let dc = enhPtr[0]
+                        let nyq = enhPtr[Self.hopSize * enhBinStride]
+                        fftReal[0] = dc.isFinite ? dc : 0.0
+                        fftImag[0] = nyq.isFinite ? nyq : 0.0
+                        for k in 1..<Self.hopSize {
+                            let baseIdx = k * enhBinStride
+                            let re = enhPtr[baseIdx]
+                            let im = enhPtr[baseIdx + enhRIStride]
+                            fftReal[k] = re.isFinite ? re : 0.0
+                            fftImag[k] = im.isFinite ? im : 0.0
+                        }
+                    } else {
+                        scaleRawFFTForInverse()
                     }
-                } else {
+                } catch {
+                    // Çıkarım hatasında temiz pass-through uygula (ses asla kesilmez).
                     scaleRawFFTForInverse()
                 }
-            } catch {
-                // Çıkarım hatasında temiz pass-through uygula (ses asla kesilmez).
-                scaleRawFFTForInverse()
             }
         } else {
             scaleRawFFTForInverse()
@@ -351,6 +353,75 @@ public final class StreamingNeuralDenoiser: NeuralAudioDenoiser {
         zeroArray(convCache)
         zeroArray(traCache)
         zeroArray(interCache)
+    }
+
+    private static func copyMultiArray(from src: MLMultiArray, to dst: MLMultiArray) {
+        let count = min(src.count, dst.count)
+        guard count > 0 else { return }
+        if src.dataType == .float32, dst.dataType == .float32,
+           src.strides == dst.strides,
+           Self.isContiguous(src), Self.isContiguous(dst) {
+            memcpy(dst.dataPointer, src.dataPointer, count * MemoryLayout<Float>.size)
+            return
+        }
+        let dims = src.shape.map(\.intValue)
+        let srcStrides = src.strides.map(\.intValue)
+        let dstStrides = dst.strides.map(\.intValue)
+        let srcPtr = src.dataPointer.bindMemory(to: Float.self, capacity: src.count)
+        let dstPtr = dst.dataPointer.bindMemory(to: Float.self, capacity: dst.count)
+        if dims.count == 3 {
+            for i0 in 0..<dims[0] {
+                for i1 in 0..<dims[1] {
+                    let sBase = i0 * srcStrides[0] + i1 * srcStrides[1]
+                    let dBase = i0 * dstStrides[0] + i1 * dstStrides[1]
+                    let s2 = srcStrides[2], d2 = dstStrides[2]
+                    for i2 in 0..<dims[2] {
+                        dstPtr[dBase + i2 * d2] = srcPtr[sBase + i2 * s2]
+                    }
+                }
+            }
+        } else if dims.count == 4 {
+            for i0 in 0..<dims[0] {
+                for i1 in 0..<dims[1] {
+                    for i2 in 0..<dims[2] {
+                        let sBase = i0 * srcStrides[0] + i1 * srcStrides[1] + i2 * srcStrides[2]
+                        let dBase = i0 * dstStrides[0] + i1 * dstStrides[1] + i2 * dstStrides[2]
+                        let s3 = srcStrides[3], d3 = dstStrides[3]
+                        for i3 in 0..<dims[3] {
+                            dstPtr[dBase + i3 * d3] = srcPtr[sBase + i3 * s3]
+                        }
+                    }
+                }
+            }
+        } else if dims.count == 5 {
+            for i0 in 0..<dims[0] {
+                for i1 in 0..<dims[1] {
+                    for i2 in 0..<dims[2] {
+                        for i3 in 0..<dims[3] {
+                            let sBase = i0 * srcStrides[0] + i1 * srcStrides[1] + i2 * srcStrides[2] + i3 * srcStrides[3]
+                            let dBase = i0 * dstStrides[0] + i1 * dstStrides[1] + i2 * dstStrides[2] + i3 * dstStrides[3]
+                            let s4 = srcStrides[4], d4 = dstStrides[4]
+                            for i4 in 0..<dims[4] {
+                                dstPtr[dBase + i4 * d4] = srcPtr[sBase + i4 * s4]
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for i in 0..<count {
+                dst[i] = src[i]
+            }
+        }
+    }
+
+    private static func isContiguous(_ array: MLMultiArray) -> Bool {
+        var expected = 1
+        for i in stride(from: array.shape.count - 1, through: 0, by: -1) {
+            if array.strides[i].intValue != expected { return false }
+            expected *= array.shape[i].intValue
+        }
+        return true
     }
 
     private func zeroArray(_ array: MLMultiArray) {

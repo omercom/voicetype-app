@@ -439,85 +439,146 @@ public final class StreamingDPDFNetDenoiser: NeuralAudioDenoiser {
             }
         }
 
-        // 2. CoreML DPDFNet çıkarımı (model nil ise veya hata olursa temiz pass-through)
-        var enhancedSpec: MLMultiArray = specRawArray
-        if let model {
-            do {
-                let provider = try MLDictionaryFeatureProvider(dictionary: [
-                    "erb_feat": MLFeatureValue(multiArray: erbFeatArray),
-                    "spec_feat": MLFeatureValue(multiArray: specFeatArray),
-                    "spec_raw": MLFeatureValue(multiArray: specRawArray),
-                    "erb_c0_buf": MLFeatureValue(multiArray: erbC0Buf),
-                    "df_c0_buf": MLFeatureValue(multiArray: dfC0Buf),
-                    "h_enc": MLFeatureValue(multiArray: hEnc),
-                    "h_erb": MLFeatureValue(multiArray: hErb),
-                    "h_df": MLFeatureValue(multiArray: hDf),
-                    "df_convp_buf": MLFeatureValue(multiArray: dfConvpBuf),
-                    "mask_spec_buf": MLFeatureValue(multiArray: maskSpecBuf),
-                    "coefs_buf": MLFeatureValue(multiArray: coefsBuf),
-                    "df_spec_buf": MLFeatureValue(multiArray: dfSpecBuf)
-                ])
-                let output = try model.prediction(from: provider)
-                if let specE = output.featureValue(for: "spec_e")?.multiArrayValue,
-                   let nextErbC0 = output.featureValue(for: "erb_c0_buf_out")?.multiArrayValue,
-                   let nextDfC0 = output.featureValue(for: "df_c0_buf_out")?.multiArrayValue,
-                   let nextHEnc = output.featureValue(for: "h_enc_out")?.multiArrayValue,
-                   let nextHErb = output.featureValue(for: "h_erb_out")?.multiArrayValue,
-                   let nextHDf = output.featureValue(for: "h_df_out")?.multiArrayValue,
-                   let nextDfConvp = output.featureValue(for: "df_convp_buf_out")?.multiArrayValue,
-                   let nextMaskSpec = output.featureValue(for: "mask_spec_buf_out")?.multiArrayValue,
-                   let nextCoefs = output.featureValue(for: "coefs_buf_out")?.multiArrayValue,
-                   let nextDfSpec = output.featureValue(for: "df_spec_buf_out")?.multiArrayValue {
-                    erbC0Buf = nextErbC0
-                    dfC0Buf = nextDfC0
-                    hEnc = nextHEnc
-                    hErb = nextHErb
-                    hDf = nextHDf
-                    dfConvpBuf = nextDfConvp
-                    maskSpecBuf = nextMaskSpec
-                    coefsBuf = nextCoefs
-                    dfSpecBuf = nextDfSpec
-                    enhancedSpec = specE
+        // 2. CoreML DPDFNet çıkarımı + 3. iSTFT sentezi aynı `autoreleasepool` içinde yapılır.
+        // Çıktı durum tensörleri ön-ayrılmış CPU tamponlarına kopyalanır ve `spec_e` havuz dışına
+        // taşınmaz; böylece CoreML E5RT geçici IOSurface çıktıları uzun kayıtlarda birikmeden
+        // her karede anında geri kazanılır.
+        autoreleasepool {
+            var enhancedSpec: MLMultiArray = specRawArray
+            if let model {
+                do {
+                    let provider = try MLDictionaryFeatureProvider(dictionary: [
+                        "erb_feat": MLFeatureValue(multiArray: erbFeatArray),
+                        "spec_feat": MLFeatureValue(multiArray: specFeatArray),
+                        "spec_raw": MLFeatureValue(multiArray: specRawArray),
+                        "erb_c0_buf": MLFeatureValue(multiArray: erbC0Buf),
+                        "df_c0_buf": MLFeatureValue(multiArray: dfC0Buf),
+                        "h_enc": MLFeatureValue(multiArray: hEnc),
+                        "h_erb": MLFeatureValue(multiArray: hErb),
+                        "h_df": MLFeatureValue(multiArray: hDf),
+                        "df_convp_buf": MLFeatureValue(multiArray: dfConvpBuf),
+                        "mask_spec_buf": MLFeatureValue(multiArray: maskSpecBuf),
+                        "coefs_buf": MLFeatureValue(multiArray: coefsBuf),
+                        "df_spec_buf": MLFeatureValue(multiArray: dfSpecBuf)
+                    ])
+                    let output = try model.prediction(from: provider)
+                    if let specE = output.featureValue(for: "spec_e")?.multiArrayValue,
+                       let nextErbC0 = output.featureValue(for: "erb_c0_buf_out")?.multiArrayValue,
+                       let nextDfC0 = output.featureValue(for: "df_c0_buf_out")?.multiArrayValue,
+                       let nextHEnc = output.featureValue(for: "h_enc_out")?.multiArrayValue,
+                       let nextHErb = output.featureValue(for: "h_erb_out")?.multiArrayValue,
+                       let nextHDf = output.featureValue(for: "h_df_out")?.multiArrayValue,
+                       let nextDfConvp = output.featureValue(for: "df_convp_buf_out")?.multiArrayValue,
+                       let nextMaskSpec = output.featureValue(for: "mask_spec_buf_out")?.multiArrayValue,
+                       let nextCoefs = output.featureValue(for: "coefs_buf_out")?.multiArrayValue,
+                       let nextDfSpec = output.featureValue(for: "df_spec_buf_out")?.multiArrayValue {
+                        Self.copyMultiArray(from: nextErbC0, to: erbC0Buf)
+                        Self.copyMultiArray(from: nextDfC0, to: dfC0Buf)
+                        Self.copyMultiArray(from: nextHEnc, to: hEnc)
+                        Self.copyMultiArray(from: nextHErb, to: hErb)
+                        Self.copyMultiArray(from: nextHDf, to: hDf)
+                        Self.copyMultiArray(from: nextDfConvp, to: dfConvpBuf)
+                        Self.copyMultiArray(from: nextMaskSpec, to: maskSpecBuf)
+                        Self.copyMultiArray(from: nextCoefs, to: coefsBuf)
+                        Self.copyMultiArray(from: nextDfSpec, to: dfSpecBuf)
+                        enhancedSpec = specE
+                    }
+                } catch {
+                    // Çıkarım hatasında temiz pass-through (ses asla kesilmez)
                 }
-            } catch {
-                // Çıkarım hatasında temiz pass-through (ses asla kesilmez)
+            }
+
+            // 3. 4 kare için ters 320-nokta gerçek DFT + Vorbis sentez penceresi + COLA OLA
+            let enhPtr = enhancedSpec.dataPointer.bindMemory(to: Float.self, capacity: enhancedSpec.count)
+            let enhTStride = enhancedSpec.strides[1].intValue
+            let enhKStride = enhancedSpec.strides[2].intValue
+            let enhRIStride = enhancedSpec.strides[3].intValue
+            let invScale: Float = 1.0 / Float(Self.fftSize)
+
+            for t in 0..<Self.chunkFrames {
+                let frameBase = t * enhTStride
+                let dc = enhPtr[frameBase]
+                let nyq = enhPtr[frameBase + Self.hopSize * enhKStride]
+                dftOutReal[0] = dc.isFinite ? dc : 0.0
+                dftOutImag[0] = nyq.isFinite ? nyq : 0.0
+                for k in 1..<Self.hopSize {
+                    let idx = frameBase + k * enhKStride
+                    let re = enhPtr[idx]
+                    let im = enhPtr[idx + enhRIStride]
+                    dftOutReal[k] = re.isFinite ? re : 0.0
+                    dftOutImag[k] = im.isFinite ? im : 0.0
+                }
+
+                vDSP_DFT_Execute(dftInverse, dftOutReal, dftOutImag, &dftInReal, &dftInImag)
+
+                for i in 0..<Self.hopSize {
+                    synthFrame[2 * i] = dftInReal[i] * invScale * window[2 * i]
+                    synthFrame[2 * i + 1] = dftInImag[i] * invScale * window[2 * i + 1]
+                }
+
+                let outBase = t * Self.hopSize
+                for i in 0..<Self.hopSize {
+                    chunkOutput[outBase + i] = olaTail[i] + synthFrame[i]
+                    olaTail[i] = synthFrame[Self.hopSize + i]
+                }
             }
         }
+    }
 
-        // 3. 4 kare için ters 320-nokta gerçek DFT + Vorbis sentez penceresi + COLA OLA
-        let enhPtr = enhancedSpec.dataPointer.bindMemory(to: Float.self, capacity: enhancedSpec.count)
-        let enhTStride = enhancedSpec.strides[1].intValue
-        let enhKStride = enhancedSpec.strides[2].intValue
-        let enhRIStride = enhancedSpec.strides[3].intValue
-        let invScale: Float = 1.0 / Float(Self.fftSize)
-
-        for t in 0..<Self.chunkFrames {
-            let frameBase = t * enhTStride
-            let dc = enhPtr[frameBase]
-            let nyq = enhPtr[frameBase + Self.hopSize * enhKStride]
-            dftOutReal[0] = dc.isFinite ? dc : 0.0
-            dftOutImag[0] = nyq.isFinite ? nyq : 0.0
-            for k in 1..<Self.hopSize {
-                let idx = frameBase + k * enhKStride
-                let re = enhPtr[idx]
-                let im = enhPtr[idx + enhRIStride]
-                dftOutReal[k] = re.isFinite ? re : 0.0
-                dftOutImag[k] = im.isFinite ? im : 0.0
+    /// CoreML çıktı tensörünü ön-ayrılmış CPU tamponuna kopyalar (E5RT IOSurface sızıntısını önler).
+    private static func copyMultiArray(from src: MLMultiArray, to dst: MLMultiArray) {
+        let count = min(src.count, dst.count)
+        guard count > 0 else { return }
+        if src.dataType == .float32, dst.dataType == .float32,
+           src.strides == dst.strides,
+           Self.isContiguous(src), Self.isContiguous(dst) {
+            memcpy(dst.dataPointer, src.dataPointer, count * MemoryLayout<Float>.size)
+            return
+        }
+        // Strided veya farklı yerleşimli IOSurface çıktısı için şekil-duyarlı kopya
+        let dims = src.shape.map(\.intValue)
+        let srcStrides = src.strides.map(\.intValue)
+        let dstStrides = dst.strides.map(\.intValue)
+        let srcPtr = src.dataPointer.bindMemory(to: Float.self, capacity: src.count)
+        let dstPtr = dst.dataPointer.bindMemory(to: Float.self, capacity: dst.count)
+        if dims.count == 3 {
+            for i0 in 0..<dims[0] {
+                for i1 in 0..<dims[1] {
+                    let sBase = i0 * srcStrides[0] + i1 * srcStrides[1]
+                    let dBase = i0 * dstStrides[0] + i1 * dstStrides[1]
+                    let s2 = srcStrides[2], d2 = dstStrides[2]
+                    for i2 in 0..<dims[2] {
+                        dstPtr[dBase + i2 * d2] = srcPtr[sBase + i2 * s2]
+                    }
+                }
             }
-
-            vDSP_DFT_Execute(dftInverse, dftOutReal, dftOutImag, &dftInReal, &dftInImag)
-
-            for i in 0..<Self.hopSize {
-                synthFrame[2 * i] = dftInReal[i] * invScale * window[2 * i]
-                synthFrame[2 * i + 1] = dftInImag[i] * invScale * window[2 * i + 1]
+        } else if dims.count == 4 {
+            for i0 in 0..<dims[0] {
+                for i1 in 0..<dims[1] {
+                    for i2 in 0..<dims[2] {
+                        let sBase = i0 * srcStrides[0] + i1 * srcStrides[1] + i2 * srcStrides[2]
+                        let dBase = i0 * dstStrides[0] + i1 * dstStrides[1] + i2 * dstStrides[2]
+                        let s3 = srcStrides[3], d3 = dstStrides[3]
+                        for i3 in 0..<dims[3] {
+                            dstPtr[dBase + i3 * d3] = srcPtr[sBase + i3 * s3]
+                        }
+                    }
+                }
             }
-
-            let outBase = t * Self.hopSize
-            for i in 0..<Self.hopSize {
-                chunkOutput[outBase + i] = olaTail[i] + synthFrame[i]
-                olaTail[i] = synthFrame[Self.hopSize + i]
+        } else {
+            for i in 0..<count {
+                dst[i] = src[i]
             }
         }
+    }
+
+    private static func isContiguous(_ array: MLMultiArray) -> Bool {
+        var expected = 1
+        for i in stride(from: array.shape.count - 1, through: 0, by: -1) {
+            if array.strides[i].intValue != expected { return false }
+            expected *= array.shape[i].intValue
+        }
+        return true
     }
 
     private func zeroArray(_ array: MLMultiArray) {

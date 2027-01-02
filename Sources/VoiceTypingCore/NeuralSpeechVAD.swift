@@ -150,6 +150,212 @@ private final class SileroVADWeights {
     }
 }
 
+/// Silero VAD v6.3 girişine özel, yavaş zarflı ve gürültü tavanlı hafif seviye normalleştirici.
+///
+/// Kısılmış / uzak / fısıltı düzeyindeki konuşmaları (`-20…-45 dBFS`) Silero'nun eğitim
+/// aralığına yaklaştırırken normal konuşmada `1.0×` şeffaf geçiş sağlar.
+///
+/// Tasarım değişmezleri (M5 / FLEURS-TR üzerinde deneysel doğrulanmış):
+/// 1. **Kare içi hece dinamiği korunur:** Anlık kare RMS'si yerine yavaş tepe zarfı
+///    (`~3.2 s` bırakma) izlenir; hece geçişleri ezilmez, tuş bırakma (post-roll)
+///    kuyruğunda gürültü pompalanmaz.
+/// 2. **Sıfır sınır tıkırtısı:** Kazanç değişimleri 512 örnek boyunca doğrusal
+///    enterpolasyonla uygulanır; Silero'nun 64 örneklik STFT bağlam dikişinde basamak oluşmaz.
+/// 3. **Karar-yönlendirmeli minimum gürültü tabanı (`code-vad` Regresyon-A koruması):**
+///    Soğuk başlangıçta konuşma anında gürültü tabanı kilitlenmez; taban yalnızca ardışık
+///    en az `noiseBootstrapFrames` (~128 ms) sakin ve darbesiz kareden sonra etkinleşir ve
+///    yükseltilmiş ortam gürültüsü `boostedNoiseCeilingRMS` (`-36.5 dBFS`) altında tutulur.
+/// 4. **DC ofset ve NaN/Inf bağışıklığı:** Kare ortalaması çıkarılır, sonlu olmayan örnekler
+///    sıfırlanır; sıcak yolda `0 B` heap tahsisi ile Apple `vDSP` üzerinde çalışır.
+public struct VADInputLevelNormalizer {
+    public let targetEnvelopeRMS: Float
+    public let maxGain: Float
+    public let boostedNoiseCeilingRMS: Float
+    public let peakCeiling: Float
+    public let digitalSilencePeak: Float
+    public let minEnergyRMS: Float
+    public let noiseBootstrapFrames: Int
+
+    private var speechPeakEnvelopeRMS: Float = 0.0
+    private var noiseFloorRMS: Float = 0.0
+    private var hasNoiseFloor: Bool = false
+    private var bootstrapQuietFrames: Int = 0
+    private var bootstrapMinRMS: Float = .greatestFiniteMagnitude
+    public private(set) var currentGain: Float = 1.0
+    private var lastFrameRMS: Float = 0.0
+    private var lastFramePeak: Float = 0.0
+    private var lastFrameWasActiveSignal: Bool = false
+
+    public init(
+        targetEnvelopeRMS: Float = 0.08,         // ~ -22 dBFS konuşma tepe zarfı hedefi
+        maxGain: Float = 24.0,                   // +27.6 dB üst preamp tavanı
+        boostedNoiseCeilingRMS: Float = 0.015,   // ~ -36.5 dBFS yükseltilmiş gürültü tavanı (Silero %0 FA)
+        peakCeiling: Float = 0.85,               // Kırpma/tavan koruması
+        digitalSilencePeak: Float = 1.5e-5,      // < 0.5 Int16 LSB (gerçek dijital sıfır)
+        minEnergyRMS: Float = 2.0e-5,            // ~ -94 dBFS güvenli bölme tabanı
+        noiseBootstrapFrames: Int = 4            // ~128 ms ardışık sakin kare önyüklemesi
+    ) {
+        self.targetEnvelopeRMS = max(1e-4, targetEnvelopeRMS)
+        self.maxGain = max(1.0, maxGain)
+        self.boostedNoiseCeilingRMS = max(1e-4, boostedNoiseCeilingRMS)
+        self.peakCeiling = min(0.99, max(0.1, peakCeiling))
+        self.digitalSilencePeak = max(1e-7, digitalSilencePeak)
+        self.minEnergyRMS = max(1e-7, minEnergyRMS)
+        self.noiseBootstrapFrames = max(1, noiseBootstrapFrames)
+    }
+
+    /// Yeni kayıt oturumu için tüm adaptif zarf, gürültü tabanı ve kazanç durumunu sıfırlar.
+    public mutating func reset() {
+        speechPeakEnvelopeRMS = 0.0
+        noiseFloorRMS = 0.0
+        hasNoiseFloor = false
+        bootstrapQuietFrames = 0
+        bootstrapMinRMS = .greatestFiniteMagnitude
+        currentGain = 1.0
+        lastFrameRMS = 0.0
+        lastFramePeak = 0.0
+        lastFrameWasActiveSignal = false
+    }
+
+    /// Tek bir VAD karesini (`512` Float32) DC ofsetten arındırır ve yumuşak enterpolasyonlu
+    /// preamp kazancıyla `dst` tamponuna yazar (`0 B` heap tahsisi).
+    @discardableResult
+    public mutating func normalizeFrame(
+        from src: UnsafePointer<Float>,
+        into dst: UnsafeMutablePointer<Float>,
+        count: Int
+    ) -> Float {
+        guard count > 0 else { return 1.0 }
+        let n = vDSP_Length(count)
+
+        // 1. DC ofset çıkarımı (ham mod / ucuz USB mikrofon koruması + NaN/Inf kontrolü)
+        var mean: Float = 0
+        vDSP_meanv(src, 1, &mean, n)
+        guard mean.isFinite else {
+            _ = memset(dst, 0, count * MemoryLayout<Float>.size)
+            currentGain = 1.0
+            lastFrameWasActiveSignal = false
+            return 1.0
+        }
+        var negMean = -mean
+        vDSP_vsadd(src, 1, &negMean, dst, 1, n)
+
+        // 2. AC RMS ve tepe ölçümü
+        var meanSq: Float = 0
+        var peak: Float = 0
+        vDSP_measqv(dst, 1, &meanSq, n)
+        vDSP_maxmgv(dst, 1, &peak, n)
+        guard meanSq.isFinite, peak.isFinite else {
+            _ = memset(dst, 0, count * MemoryLayout<Float>.size)
+            currentGain = 1.0
+            lastFrameWasActiveSignal = false
+            return 1.0
+        }
+
+        let rms = sqrtf(max(0, meanSq))
+        lastFrameRMS = rms
+        lastFramePeak = peak
+
+        // 3. Gerçek dijital sessizlik koruması (< 0.5 Int16 LSB):
+        // Kısık ünsüzlerde ani kazanç sıçraması yaratmaz; gerçek sıfırda zarfı yavaşça gevşetir.
+        if peak < digitalSilencePeak || rms < minEnergyRMS * 0.5 {
+            lastFrameWasActiveSignal = false
+            speechPeakEnvelopeRMS *= 0.992
+            currentGain = 1.0 + (currentGain - 1.0) * 0.985
+            if currentGain <= 1.001 {
+                currentGain = 1.0
+            }
+            return currentGain
+        }
+        lastFrameWasActiveSignal = true
+
+        // 4. Yavaş tepe zarfı (tepelere hızlı atak, ~3.2 s yavaş bırakma)
+        if speechPeakEnvelopeRMS <= 0 {
+            speechPeakEnvelopeRMS = rms
+        } else if rms > speechPeakEnvelopeRMS {
+            speechPeakEnvelopeRMS += (rms - speechPeakEnvelopeRMS) * 0.45
+        } else {
+            // 32 ms/kare için exp(-0.032 / 3.2) ≈ 0.990
+            speechPeakEnvelopeRMS = speechPeakEnvelopeRMS * 0.990 + rms * 0.010
+        }
+
+        // 5. Zarf + gürültü tabanı tavanı + tepe koruma sınırlarıyla hedef kazanç
+        let envGain = targetEnvelopeRMS / max(speechPeakEnvelopeRMS, minEnergyRMS)
+        let noiseGainCap: Float = hasNoiseFloor
+            ? max(1.0, boostedNoiseCeilingRMS / max(noiseFloorRMS, minEnergyRMS))
+            : maxGain
+        let peakGainCap = max(1.0, peakCeiling / peak)
+
+        // Normal konuşmada (+1 dB içi) tam 1.0× şeffaf geçiş
+        let rawTargetGain = min(max(1.0, envGain), maxGain, noiseGainCap, peakGainCap)
+        let targetGain: Float = rawTargetGain <= 1.12 ? 1.0 : rawTargetGain
+
+        // 6. Yumuşak kazanç hareketi: kırpmada anlık düşüş, yükselişte yumuşak rampa
+        let startGain = currentGain
+        let endGain: Float
+        if targetGain < startGain {
+            let stepped = startGain + (targetGain - startGain) * 0.50
+            endGain = min(stepped, peakGainCap)
+        } else {
+            endGain = startGain + (targetGain - startGain) * 0.35
+        }
+        currentGain = min(max(1.0, endGain), maxGain, peakGainCap)
+        if currentGain <= 1.001 && targetGain == 1.0 {
+            currentGain = 1.0
+        }
+
+        // 7. 512 örnek boyunca doğrusal enterpolasyonlu kazanç (STFT sınır tıkırtısı = 0)
+        if startGain > 1.0005 || currentGain > 1.0005 {
+            if abs(currentGain - startGain) < 1e-4 {
+                var g = currentGain
+                vDSP_vsmul(dst, 1, &g, dst, 1, n)
+            } else {
+                let step = (currentGain - startGain) / Float(count)
+                var g = startGain
+                for i in 0..<count {
+                    dst[i] *= g
+                    g += step
+                }
+            }
+        }
+        return currentGain
+    }
+
+    /// Silero VAD olasılığıyla karar-yönlendirmeli minimum-izlemeli gürültü tabanı güncellemesi.
+    public mutating func observeSpeechProbability(_ prob: Float) {
+        guard lastFrameWasActiveSignal, prob.isFinite else { return }
+        let rms = lastFrameRMS
+        guard rms >= minEnergyRMS else { return }
+
+        // Klavye tıkırtısı / masa vurması gibi darbeli geçici sesleri taban hesabından dışla
+        let isImpulse = (lastFramePeak / max(rms, 1e-7)) >= 7.0 && lastFramePeak >= 0.08
+        if prob < 0.20 && !isImpulse {
+            if !hasNoiseFloor {
+                bootstrapQuietFrames += 1
+                if rms < bootstrapMinRMS {
+                    bootstrapMinRMS = rms
+                }
+                if bootstrapQuietFrames >= noiseBootstrapFrames {
+                    noiseFloorRMS = bootstrapMinRMS
+                    hasNoiseFloor = true
+                }
+            } else {
+                // Aşağı yönlü hızlı (gerçek sessiz tabanı yakalar), yukarı yönlü yavaş
+                let alpha: Float = rms < noiseFloorRMS ? 0.30 : 0.10
+                noiseFloorRMS += (rms - noiseFloorRMS) * alpha
+            }
+        } else {
+            if !hasNoiseFloor {
+                // Soğuk başlangıçta konuşma gelirse önyüklemeyi sıfırla (konuşma tabana kilitlenmesin)
+                bootstrapQuietFrames = 0
+                bootstrapMinRMS = .greatestFiniteMagnitude
+            } else if rms < noiseFloorRMS {
+                noiseFloorRMS += (rms - noiseFloorRMS) * 0.20
+            }
+        }
+    }
+}
+
 /// Silero VAD v6.3 (16 kHz, MIT) tabanlı saf Swift + Apple Accelerate sinirsel ses etkinliği algılayıcı.
 ///
 /// Her `512` örnek (`32 ms`) kare için önceki `64` örnek bağlamı (toplam `576` örnek)
@@ -185,6 +391,7 @@ public final class NeuralSpeechVAD {
     private var lstmC: [Float]
 
     // Ön-ayrılmış sıcak-yol çalışma tamponları (kare başına 0 B heap tahsisi)
+    private var normalizedFrameBuffer: [Float] // 512 (normalleştirilmiş VAD girişi için)
     private var paddedInput: [Float]      // 640
     private var windowBuffer: [Float]     // 256
     private var fftReal: [Float]          // 128
@@ -242,6 +449,7 @@ public final class NeuralSpeechVAD {
         self.lstmH = [Float](repeating: 0, count: Self.stateHiddenSize)
         self.lstmC = [Float](repeating: 0, count: Self.stateHiddenSize)
 
+        self.normalizedFrameBuffer = [Float](repeating: 0, count: Self.frameSamples)
         self.paddedInput = [Float](repeating: 0, count: Self.paddedSamples)
         self.windowBuffer = [Float](repeating: 0, count: Self.fftSize)
         self.fftReal = [Float](repeating: 0, count: Self.fftHalf)
@@ -285,6 +493,36 @@ public final class NeuralSpeechVAD {
     /// bloktaki en yüksek konuşma olasılığını döner (kısa hecelerin kaçmaması için);
     /// henüz tam kare dolmadıysa son bilinen olasılığı döner.
     public func processPCM16(_ pcm16Data: Data) -> Float? {
+        return processPCM16Internal(pcm16Data) { framePtr in
+            runFrame(framePtr)
+        }
+    }
+
+    /// 16 kHz mono Int16 PCM verisini her `512`-örneklik VAD karesinde hafif seviye
+    /// normalizasyonundan (`VADInputLevelNormalizer`) geçirerek işler.
+    ///
+    /// Normalizasyon doğrudan `512`-örnek kare sınırında çalıştığı için herhangi bir
+    /// parçalama boyutunda tek geçişli işlemle bit-exact akış paritesi korunur ve
+    /// sıcak yolda `0 B` heap tahsisi yapılır.
+    public func processPCM16(
+        _ pcm16Data: Data,
+        normalizer: inout VADInputLevelNormalizer
+    ) -> Float? {
+        return processPCM16Internal(pcm16Data) { framePtr in
+            normalizedFrameBuffer.withUnsafeMutableBufferPointer { normBuf in
+                let dst = normBuf.baseAddress!
+                normalizer.normalizeFrame(from: framePtr, into: dst, count: Self.frameSamples)
+                let prob = runFrame(dst)
+                normalizer.observeSpeechProbability(prob)
+                return prob
+            }
+        }
+    }
+
+    private func processPCM16Internal(
+        _ pcm16Data: Data,
+        evaluateFrame: (UnsafePointer<Float>) -> Float
+    ) -> Float? {
         let sampleCount = pcm16Data.count / MemoryLayout<Int16>.size
         guard sampleCount > 0 else { return latestProbability }
 
@@ -318,7 +556,7 @@ public final class NeuralSpeechVAD {
             pendingSamples.withUnsafeBufferPointer { source in
                 let base = source.baseAddress!
                 for _ in 0..<availableFrames {
-                    let prob = runFrame(base.advanced(by: pendingSamplesOffset))
+                    let prob = evaluateFrame(base.advanced(by: pendingSamplesOffset))
                     if prob.isFinite {
                         latestProbability = prob
                         maxProbInChunk = max(maxProbInChunk ?? 0, prob)
@@ -365,6 +603,17 @@ public final class NeuralSpeechVAD {
     // MARK: - Saf Accelerate Çıkarım Çekirdeği (0 B Heap Tahsisi)
 
     private func runFrame(_ frame: UnsafePointer<Float>) -> Float {
+        // Girişte NaN/Inf varsa FFT/BLIS/LSTM durumunu zehirlemeden hemen kendini iyileştir
+        // (`vDSP_measqv` tek bir vektörel indirgemede tüm 512 örneği ~0.04 µs'de denetler).
+        var inputEnergy: Float = 0
+        vDSP_measqv(frame, 1, &inputEnergy, vDSP_Length(Self.frameSamples))
+        guard inputEnergy.isFinite else {
+            context.withUnsafeMutableBufferPointer { _ = memset($0.baseAddress!, 0, Self.contextSamples * MemoryLayout<Float>.size) }
+            lstmH.withUnsafeMutableBufferPointer { _ = memset($0.baseAddress!, 0, Self.stateHiddenSize * MemoryLayout<Float>.size) }
+            lstmC.withUnsafeMutableBufferPointer { _ = memset($0.baseAddress!, 0, Self.stateHiddenSize * MemoryLayout<Float>.size) }
+            return 0
+        }
+
         let wBase = weights.basePointer
 
         // 1. Bağlam (64) + kare (512) + sağ yansıma dolgusu (64) -> 640 örnek
@@ -598,7 +847,14 @@ public final class NeuralSpeechVAD {
 
         let logit = zAcc.sum() + weights.decBias
         let prob = 1.0 / (1.0 + expf(-logit))
-        guard prob.isFinite else { return 0 }
+        guard prob.isFinite else {
+            // NaN/Inf girişi LSTM/bağlam durumunu zehirlediyse hemen kendini iyileştir
+            // (bir sonraki geçerli karede temiz toparlanma; sonlu yolda 0 maliyet).
+            context.withUnsafeMutableBufferPointer { _ = memset($0.baseAddress!, 0, Self.contextSamples * MemoryLayout<Float>.size) }
+            lstmH.withUnsafeMutableBufferPointer { _ = memset($0.baseAddress!, 0, Self.stateHiddenSize * MemoryLayout<Float>.size) }
+            lstmC.withUnsafeMutableBufferPointer { _ = memset($0.baseAddress!, 0, Self.stateHiddenSize * MemoryLayout<Float>.size) }
+            return 0
+        }
         return min(1.0, max(0.0, prob))
     }
 }
